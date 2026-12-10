@@ -6,7 +6,6 @@ import { PastaShape } from '../data/pastaShapes';
 import { SAUCE_MODIFIERS, SauceState } from '../data/sauces';
 import { SimulationResult } from '../physics/simulationEngine';
 import { createPastaGeometry } from '../three/pastaGeometry';
-import { SSFRFluidRenderer } from '../three/ssfrFluid';
 
 interface Props {
   pasta: PastaShape;
@@ -34,6 +33,7 @@ interface PastaBody {
   angVel: THREE.Vector3;
   radius: number;
   coating: number;
+  inPan: boolean;
 }
 
 interface SolidBit {
@@ -57,7 +57,7 @@ interface SteamPuff {
 
 const R_FLAT = 1.62;
 const R_RIM = 2.68;
-const LIP_HEIGHT = 0.96;
+const LIP_HEIGHT = 1.02;
 
 function panFloorYAt(r: number): number {
   if (r <= R_FLAT) return 0;
@@ -73,9 +73,6 @@ function panNormalAt(x: number, z: number): THREE.Vector3 {
   return new THREE.Vector3(-(x / r) * dydr, 1, -(z / r) * dydr).normalize();
 }
 
-/**
- * Procedural brushed-metal roughness map so the sauté pan looks like real seasoned steel/copper.
- */
 function createBrushedMetalTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -114,9 +111,9 @@ function createSauceCoatedPastaMaterial(
   seed: number
 ) {
   const uniforms = {
-    uCoat: { value: 0.04 },
+    uCoat: { value: 0.08 },
     uSauceColor: { value: sauceCol.clone() },
-    uSauceDeep: { value: sauceCol.clone().multiplyScalar(0.54) },
+    uSauceDeep: { value: sauceCol.clone().multiplyScalar(0.52) },
     uSemolina: { value: semolina.clone() },
     uVisc: { value: viscNorm },
     uSeed: { value: seed },
@@ -124,8 +121,8 @@ function createSauceCoatedPastaMaterial(
 
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: bronzeDie ? 0.78 : 0.44,
-    metalness: 0.03,
+    roughness: bronzeDie ? 0.76 : 0.42,
+    metalness: 0.02,
     side: THREE.DoubleSide,
   });
 
@@ -148,9 +145,9 @@ function createSauceCoatedPastaMaterial(
         `#include <begin_vertex>
         vCrevice = crevice;
         vLocalPos = position;
-        float waveNoise = sin(position.x * 11.0 + uSeed) * cos(position.y * 13.0 - uSeed) * sin(position.z * 9.0);
-        float coatField = clamp(uCoat * 1.45 + crevice * 0.62 + waveNoise * 0.14 - 0.32, 0.0, 1.0);
-        float swell = smoothstep(0.25, 0.95, coatField) * (0.008 + uVisc * 0.016) * uCoat;
+        float waveNoise = sin(position.x * 10.0 + uSeed) * cos(position.y * 12.0 - uSeed) * sin(position.z * 9.0);
+        float coatField = clamp(uCoat * 1.48 + crevice * 0.65 + waveNoise * 0.14 - 0.30, 0.0, 1.0);
+        float swell = smoothstep(0.25, 0.95, coatField) * (0.008 + uVisc * 0.018) * uCoat;
         transformed += objectNormal * swell;`
       );
 
@@ -167,28 +164,106 @@ function createSauceCoatedPastaMaterial(
         varying float vCrevice;
         varying vec3 vLocalPos;
         float sauceMaskFn() {
-          float n = sin(vLocalPos.x * 14.0 + uSeed) * cos(vLocalPos.y * 15.0 + uSeed * 0.7) * 0.5 + 0.5;
-          float n2 = sin(vLocalPos.z * 19.0 - uSeed * 1.3) * 0.5 + 0.5;
+          float n = sin(vLocalPos.x * 13.0 + uSeed) * cos(vLocalPos.y * 14.0 + uSeed * 0.7) * 0.5 + 0.5;
+          float n2 = sin(vLocalPos.z * 17.0 - uSeed * 1.3) * 0.5 + 0.5;
           float patchNoise = mix(n, n2, 0.45);
-          float wetness = uCoat * 1.38 + vCrevice * 0.58 + (patchNoise - 0.5) * 0.34;
-          return smoothstep(0.42, 0.78, wetness);
+          float wetness = uCoat * 1.42 + vCrevice * 0.60 + (patchNoise - 0.5) * 0.32;
+          return smoothstep(0.38, 0.74, wetness);
         }`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         float sMask = sauceMaskFn();
-        float grain = sin(vLocalPos.x * 68.0) * sin(vLocalPos.y * 62.0) * sin(vLocalPos.z * 65.0) * 0.035;
-        float poolFactor = clamp(vCrevice * sMask * (0.45 + 0.55 * uCoat), 0.0, 1.0);
-        vec3 sauceShade = mix(uSauceColor, uSauceDeep, poolFactor * 0.75);
-        vec3 barePasta = uSemolina * (1.0 - vCrevice * 0.2 + grain);
-        diffuseColor.rgb = mix(barePasta, sauceShade, sMask * (0.62 + 0.38 * min(1.0, uCoat * 1.3)));`
+        float grain = sin(vLocalPos.x * 78.0) * cos(vLocalPos.y * 74.0) * sin(vLocalPos.z * 70.0) * 0.032;
+        vec3 pastaCol = uSemolina * (1.0 + grain);
+        float deepPool = smoothstep(0.45, 0.95, vCrevice) * sMask * (0.42 + uVisc * 0.38);
+        vec3 sauceShade = mix(uSauceColor, uSauceDeep, deepPool);
+        diffuseColor.rgb = mix(pastaCol, sauceShade, sMask * (0.68 + uVisc * 0.30));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        float rMask = sauceMaskFn();
-        roughnessFactor = mix(roughnessFactor, 0.09 + (1.0 - uVisc) * 0.06, rMask);`
+        float sMaskR = sauceMaskFn();
+        roughnessFactor = mix(roughnessFactor, 0.14 + (1.0 - uVisc) * 0.08, sMaskR * 0.9);`
+      );
+  };
+
+  return { mat, uniforms };
+}
+
+/**
+ * Culinary emulsion liquid shader: rich velvety sauce body with soft wet oil sheen,
+ * thin translucent meniscus edges, and subtle simmering convection ripples.
+ */
+function createSauceLiquidMaterial(
+  sauceCol: THREE.Color,
+  viscNorm: number,
+  cohesion: number,
+  heatNorm: number
+) {
+  const uniforms = {
+    uSauceColor: { value: sauceCol.clone() },
+    uSauceDeep: { value: sauceCol.clone().multiplyScalar(0.48) },
+    uVisc: { value: viscNorm },
+    uHeat: { value: heatNorm },
+    uTime: { value: 0 },
+  };
+
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: sauceCol,
+    roughness: 0.22 - cohesion * 0.08 + viscNorm * 0.06,
+    metalness: 0.0,
+    clearcoat: 0.55 + cohesion * 0.3,
+    clearcoatRoughness: 0.14 + viscNorm * 0.1,
+    reflectivity: 0.42,
+    transparent: true,
+    opacity: 0.94,
+    side: THREE.DoubleSide,
+  });
+
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aDepth;
+        varying float vDepth;
+        varying vec3 vObjPos;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vDepth = aDepth;
+        vObjPos = position;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSauceColor;
+        uniform vec3 uSauceDeep;
+        uniform float uVisc;
+        uniform float uHeat;
+        uniform float uTime;
+        varying float vDepth;
+        varying vec3 vObjPos;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float r = length(vObjPos.xz);
+        float swirl = sin(vObjPos.x * 4.5 + uTime * (1.1 - uVisc * 0.6)) * cos(vObjPos.z * 4.5 - uTime * (0.9 - uVisc * 0.5));
+        float simmer = sin(vObjPos.x * 16.0 + uTime * 3.8) * cos(vObjPos.z * 16.0 - uTime * 3.1) * uHeat * (1.0 - uVisc * 0.65);
+        float depthFactor = clamp(vDepth * 2.2 + swirl * 0.08, 0.0, 1.0);
+        vec3 bodyCol = mix(uSauceColor * 1.08, uSauceDeep, depthFactor * (0.48 + uVisc * 0.24));
+        bodyCol += uSauceColor * max(0.0, simmer) * 0.09;
+        diffuseColor.rgb = bodyCol;
+        float edgeFade = smoothstep(0.0, 0.22, vDepth) * (1.0 - smoothstep(2.42, 2.66, r) * 0.35);
+        diffuseColor.a = mix(0.32 + uVisc * 0.35, 0.96, edgeFade);`
       );
   };
 
@@ -208,8 +283,8 @@ export const PanTossVisualizer: React.FC<Props> = ({
   const [camPreset, setCamPreset] = useState<CameraPreset>('threeQuarter');
   const [hud, setHud] = useState({
     tosses: 0,
-    avgCoat: 4,
-    regime: 'Silky Liquid',
+    avgCoat: 8,
+    regime: 'Velvety',
     phase: 'Simmering',
   });
 
@@ -217,18 +292,18 @@ export const PanTossVisualizer: React.FC<Props> = ({
     autoToss: true,
     slowMo: false,
     intensity: tossIntensity,
-    theta: 0.32,
-    phi: 0.46,
-    dist: 6.35,
+    flickRequested: false,
+    resetRequested: false,
+    tossActive: false,
+    tossClock: 0,
+    tossCooldown: 0.7,
+    tossCount: 0,
+    theta: 0.42,
+    phi: 0.48,
+    dist: 6.3,
     dragging: false,
     lastX: 0,
     lastY: 0,
-    tossActive: false,
-    tossClock: 0,
-    tossCooldown: 0.85,
-    tossCount: 0,
-    resetRequested: false,
-    flickRequested: false,
   });
 
   useEffect(() => {
@@ -245,30 +320,19 @@ export const PanTossVisualizer: React.FC<Props> = ({
 
   useEffect(() => {
     if (camPreset === 'side') {
-      controlsRef.current.theta = 0.03;
-      controlsRef.current.phi = 0.24;
-      controlsRef.current.dist = 6.7;
+      controlsRef.current.theta = 0.04;
+      controlsRef.current.phi = 0.28;
+      controlsRef.current.dist = 6.6;
     } else if (camPreset === 'threeQuarter') {
-      controlsRef.current.theta = 0.32;
-      controlsRef.current.phi = 0.46;
-      controlsRef.current.dist = 6.35;
+      controlsRef.current.theta = 0.42;
+      controlsRef.current.phi = 0.48;
+      controlsRef.current.dist = 6.3;
     } else {
-      controlsRef.current.theta = 0.1;
+      controlsRef.current.theta = 0.16;
       controlsRef.current.phi = 1.18;
       controlsRef.current.dist = 6.4;
     }
   }, [camPreset]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && (e.target as HTMLElement)?.tagName !== 'INPUT') {
-        e.preventDefault();
-        controlsRef.current.flickRequested = true;
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   const triggerFlick = () => {
     controlsRef.current.flickRequested = true;
@@ -279,6 +343,17 @@ export const PanTossVisualizer: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && document.activeElement?.tagName !== 'INPUT') {
+        e.preventDefault();
+        controlsRef.current.flickRequested = true;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
@@ -287,54 +362,69 @@ export const PanTossVisualizer: React.FC<Props> = ({
     const dpr = Math.min(window.devicePixelRatio, 2);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.2, 60);
+    scene.background = new THREE.Color(0x120e0b);
+    scene.fog = new THREE.FogExp2(0x120e0b, 0.032);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    renderer.setSize(width, height);
+    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 60);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(dpr);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Studio reflections for metallic sauté pan & glazed pasta
+    // Studio reflections for brushed copper/steel pan & glossy sauce
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTex;
-    scene.environmentIntensity = 0.6;
+    scene.environmentIntensity = 0.65;
 
-    const hemi = new THREE.HemisphereLight(0xfff6e8, 0x261a12, 0.72);
+    // Warm culinary kitchen lighting
+    const hemi = new THREE.HemisphereLight(0xfff4e0, 0x241913, 0.9);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.25);
+    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.2);
     keyLight.position.set(3.5, 9.5, 5.5);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 2;
+    keyLight.shadow.camera.far = 22;
+    keyLight.shadow.camera.left = -4.5;
+    keyLight.shadow.camera.right = 4.5;
+    keyLight.shadow.camera.top = 4.5;
+    keyLight.shadow.camera.bottom = -4.5;
+    keyLight.shadow.bias = -0.0008;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xe05a33, 0.95);
+    const rimLight = new THREE.DirectionalLight(0xff8e5a, 0.95);
     rimLight.position.set(-6, 4.5, -4);
     scene.add(rimLight);
 
-    const burnerLight = new THREE.PointLight(0xff6b2b, 1.35, 8);
-    burnerLight.position.set(0, -1.0, 0);
+    const burnerLight = new THREE.PointLight(0xff6b2b, 1.35, 7);
+    burnerLight.position.set(0, -0.55, 0);
     scene.add(burnerLight);
 
-    // --- STATIONARY GAS BURNER & GRATE ---
+    // --- STOVETOP & GAS BURNER ---
     const stoveGroup = new THREE.Group();
-    stoveGroup.position.y = -0.86;
+    stoveGroup.position.y = -0.45;
     scene.add(stoveGroup);
 
-    const grateMat = new THREE.MeshStandardMaterial({
-      color: 0x1e1b18,
-      roughness: 0.84,
-      metalness: 0.45,
-    });
-    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(1.78, 0.055, 10, 48), grateMat);
-    outerRing.rotation.x = Math.PI / 2;
-    stoveGroup.add(outerRing);
+    const stoveTop = new THREE.Mesh(
+      new THREE.CylinderGeometry(5.6, 5.8, 0.14, 48),
+      new THREE.MeshStandardMaterial({ color: 0x161210, roughness: 0.78, metalness: 0.35 })
+    );
+    stoveTop.position.y = -0.22;
+    stoveTop.receiveShadow = true;
+    stoveGroup.add(stoveTop);
+
+    const grateMat = new THREE.MeshStandardMaterial({ color: 0x262220, roughness: 0.84, metalness: 0.55 });
+    const burnerRing = new THREE.Mesh(new THREE.TorusGeometry(1.42, 0.055, 10, 42), grateMat);
+    burnerRing.rotation.x = Math.PI / 2;
+    stoveGroup.add(burnerRing);
 
     for (let i = 0; i < 6; i++) {
       const angle = (i / 6) * Math.PI * 2;
@@ -429,7 +519,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
     handleGroup.add(grip);
     panGroup.add(handleGroup);
 
-    // --- SCREEN-SPACE FLUID RENDERER (SSFR) + 850 SPATIAL-HASH SPH VISCOUS PARTICLES ---
+    // --- CONTINUOUS 3D SHALLOW-WATER SAUCE SURFACE + LAUNCH WAVE SHEET + TENDRILS ---
     const sauceColor = new THREE.Color(sauce.color);
     const semolinaColor = new THREE.Color(sauce.bronzeDie ? '#e7c67c' : '#ecc460');
     const viscNorm = Math.min(1, Math.max(0, Math.log10(sim.effectiveViscosityCp / 10) / Math.log10(350)));
@@ -442,74 +532,142 @@ export const PanTossVisualizer: React.FC<Props> = ({
         ? 'Rich & Velvety'
         : 'Thick & Syrupy';
 
-    const fluidCount = 850;
-    const ssfr = new SSFRFluidRenderer({
-      particleCount: fluidCount,
-      width,
-      height,
-      pixelRatio: dpr,
+    const { mat: sauceMat, uniforms: sauceUniforms } = createSauceLiquidMaterial(
       sauceColor,
       viscNorm,
-      cohesion: sauce.emulsionCohesion,
-    });
+      sauce.emulsionCohesion,
+      heatNorm
+    );
 
-    // Flat SoA typed arrays for fast, zero-GC 850-particle SPH simulation
-    const px = new Float32Array(fluidCount);
-    const py = new Float32Array(fluidCount);
-    const pz = new Float32Array(fluidCount);
-    const vx = new Float32Array(fluidCount);
-    const vy = new Float32Array(fluidCount);
-    const vz = new Float32Array(fluidCount);
-    const attachedTo = new Int16Array(fluidCount);
-    const locX = new Float32Array(fluidCount);
-    const locY = new Float32Array(fluidCount);
-    const locZ = new Float32Array(fluidCount);
-    const clingTimer = new Float32Array(fluidCount);
+    // 1) High-resolution polar shallow-water pool mesh inside the pan
+    const RAD_SEGS = 24;
+    const ANG_SEGS = 48;
+    const POOL_R = R_RIM - 0.14;
+    const poolVertCount = 1 + RAD_SEGS * ANG_SEGS;
+    const poolPositions = new Float32Array(poolVertCount * 3);
+    const poolDepths = new Float32Array(poolVertCount);
+    const poolBaseX = new Float32Array(poolVertCount);
+    const poolBaseZ = new Float32Array(poolVertCount);
+    const poolBaseFloor = new Float32Array(poolVertCount);
+    const poolH = new Float32Array(poolVertCount);
+    const poolV = new Float32Array(poolVertCount);
+    const poolNextH = new Float32Array(poolVertCount);
 
-    // Spatial hash grid (zero allocations per frame)
-    const HASH_SIZE = 2048;
-    const cellHead = new Int32Array(HASH_SIZE);
-    const cellNext = new Int32Array(fluidCount);
-    const cellSize = 0.29;
-    const invCellSize = 1 / cellSize;
-    const hashCoords = (cx: number, cy: number, cz: number) =>
-      ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) & (HASH_SIZE - 1);
-
-    const baseFluidRadius = 0.138 + viscNorm * 0.022;
-    const posOut = ssfr.getPositionArray();
-    const radOut = ssfr.getRadiusArray();
-
-    const spawnFluid = () => {
-      for (let i = 0; i < fluidCount; i++) {
-        const layer = Math.floor(i / 284);
-        const idxInLayer = i % 284;
-        const ring = Math.sqrt((idxInLayer + 0.5) / 284);
-        const a = idxInLayer * 2.3999632 + layer * 1.1;
-        const r = ring * (R_FLAT + 0.25);
-        px[i] = Math.cos(a) * r;
-        pz[i] = Math.sin(a) * r;
-        py[i] = panFloorYAt(r) + 0.075 + layer * 0.075;
-        vx[i] = 0;
-        vy[i] = 0;
-        vz[i] = 0;
-        attachedTo[i] = -1;
-        clingTimer[i] = 0;
-        radOut[i] = baseFluidRadius * (0.9 + (i % 5) * 0.045);
+    // Center vertex = 0
+    poolBaseX[0] = 0;
+    poolBaseZ[0] = 0;
+    poolBaseFloor[0] = 0;
+    for (let ir = 1; ir <= RAD_SEGS; ir++) {
+      const rFrac = ir / RAD_SEGS;
+      const r = Math.pow(rFrac, 0.92) * POOL_R;
+      const fl = panFloorYAt(r);
+      for (let ia = 0; ia < ANG_SEGS; ia++) {
+        const idx = 1 + (ir - 1) * ANG_SEGS + ia;
+        const theta = (ia / ANG_SEGS) * Math.PI * 2;
+        poolBaseX[idx] = Math.cos(theta) * r;
+        poolBaseZ[idx] = Math.sin(theta) * r;
+        poolBaseFloor[idx] = fl;
       }
-    };
-    spawnFluid();
+    }
 
-    // --- 3D PROCEDURAL PASTA PIECES ---
+    const poolIndices: number[] = [];
+    for (let ia = 0; ia < ANG_SEGS; ia++) {
+      const nextA = (ia + 1) % ANG_SEGS;
+      poolIndices.push(0, 1 + nextA, 1 + ia);
+    }
+    for (let ir = 1; ir < RAD_SEGS; ir++) {
+      const row0 = 1 + (ir - 1) * ANG_SEGS;
+      const row1 = 1 + ir * ANG_SEGS;
+      for (let ia = 0; ia < ANG_SEGS; ia++) {
+        const nextA = (ia + 1) % ANG_SEGS;
+        const a = row0 + ia;
+        const b = row0 + nextA;
+        const c = row1 + ia;
+        const d = row1 + nextA;
+        poolIndices.push(a, b, d, a, d, c);
+      }
+    }
+
+    const poolGeo = new THREE.BufferGeometry();
+    poolGeo.setAttribute('position', new THREE.BufferAttribute(poolPositions, 3));
+    poolGeo.setAttribute('aDepth', new THREE.BufferAttribute(poolDepths, 1));
+    poolGeo.setIndex(poolIndices);
+    const poolMesh = new THREE.Mesh(poolGeo, sauceMat);
+    poolMesh.receiveShadow = true;
+    panGroup.add(poolMesh);
+
+    const restPoolLevel = 0.24 + viscNorm * 0.05;
+
+    const resetPool = () => {
+      poolH.fill(0);
+      poolV.fill(0);
+    };
+
+    // 2) Dynamic 3D launching sauce wave-sheet (lifts off front lip during toss!)
+    const SHEET_U = 22;
+    const SHEET_V = 14;
+    const sheetVertCount = (SHEET_U + 1) * (SHEET_V + 1);
+    const sheetPos = new Float32Array(sheetVertCount * 3);
+    const sheetDepth = new Float32Array(sheetVertCount);
+    const sheetIdx: number[] = [];
+    for (let iv = 0; iv < SHEET_V; iv++) {
+      for (let iu = 0; iu < SHEET_U; iu++) {
+        const a = iv * (SHEET_U + 1) + iu;
+        const b = a + 1;
+        const c = a + (SHEET_U + 1);
+        const d = c + 1;
+        sheetIdx.push(a, c, b, b, c, d);
+      }
+    }
+    const sheetGeo = new THREE.BufferGeometry();
+    sheetGeo.setAttribute('position', new THREE.BufferAttribute(sheetPos, 3));
+    sheetGeo.setAttribute('aDepth', new THREE.BufferAttribute(sheetDepth, 1));
+    sheetGeo.setIndex(sheetIdx);
+    const sheetMesh = new THREE.Mesh(sheetGeo, sauceMat);
+    sheetMesh.visible = false;
+    scene.add(sheetMesh);
+
+    // 3) Smooth viscous sauce tendrils stretching from airborne coated pasta to pool
+    const MAX_TENDRILS = 10;
+    const TENDRIL_SEGS = 10;
+    const TENDRIL_RAD = 6;
+    const tendrilMeshes: { mesh: THREE.Mesh; geo: THREE.BufferGeometry; pos: Float32Array }[] = [];
+    for (let t = 0; t < MAX_TENDRILS; t++) {
+      const vCount = (TENDRIL_SEGS + 1) * (TENDRIL_RAD + 1);
+      const pos = new Float32Array(vCount * 3);
+      const dep = new Float32Array(vCount);
+      dep.fill(0.32);
+      const idx: number[] = [];
+      for (let s = 0; s < TENDRIL_SEGS; s++) {
+        for (let r = 0; r < TENDRIL_RAD; r++) {
+          const a = s * (TENDRIL_RAD + 1) + r;
+          const b = a + 1;
+          const c = a + (TENDRIL_RAD + 1);
+          const d = c + 1;
+          idx.push(a, c, b, b, c, d);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('aDepth', new THREE.BufferAttribute(dep, 1));
+      geo.setIndex(idx);
+      const mesh = new THREE.Mesh(geo, sauceMat);
+      mesh.visible = false;
+      scene.add(mesh);
+      tendrilMeshes.push({ mesh, geo, pos });
+    }
+
+    // --- 3D PROCEDURAL THICK PASTA PIECES ---
     const basePastaGeo = createPastaGeometry(pasta.id);
     basePastaGeo.computeBoundingSphere();
     const rawRadius = basePastaGeo.boundingSphere?.radius || 1.2;
     const targetScale =
       pasta.category === 'Long Strands' || pasta.category === 'Ribbons & Sheets'
         ? 0.44 / rawRadius
-        : 0.41 / rawRadius;
+        : 0.42 / rawRadius;
     basePastaGeo.scale(targetScale, targetScale, targetScale);
     basePastaGeo.computeBoundingSphere();
-    const pieceRadius = Math.max(0.24, Math.min(0.42, (basePastaGeo.boundingSphere?.radius || 0.34) * 0.82));
+    const pieceRadius = Math.max(0.24, Math.min(0.4, (basePastaGeo.boundingSphere?.radius || 0.34) * 0.8));
 
     const pieceCount = pasta.category === 'Long Strands' ? 14 : 18;
     const bodies: PastaBody[] = [];
@@ -531,11 +689,11 @@ export const PanTossVisualizer: React.FC<Props> = ({
         const mesh = new THREE.Mesh(basePastaGeo, mat);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
-        const angle = (i / pieceCount) * Math.PI * 2 + Math.random() * 0.4;
-        const rad = 0.22 + Math.random() * 1.1;
+        const angle = (i / pieceCount) * Math.PI * 2 + Math.random() * 0.35;
+        const rad = 0.25 + Math.random() * 1.15;
         const pos = new THREE.Vector3(
-          Math.cos(angle) * rad - 0.12,
-          0.32 + Math.random() * 0.42,
+          Math.cos(angle) * rad - 0.1,
+          0.32 + Math.random() * 0.28,
           Math.sin(angle) * rad
         );
         const quat = new THREE.Quaternion().setFromEuler(
@@ -548,29 +706,23 @@ export const PanTossVisualizer: React.FC<Props> = ({
           mesh,
           uniforms,
           pos,
-          vel: new THREE.Vector3((Math.random() - 0.5) * 0.15, 0, (Math.random() - 0.5) * 0.15),
+          vel: new THREE.Vector3(),
           quat,
-          angVel: new THREE.Vector3(
-            (Math.random() - 0.5) * 0.7,
-            (Math.random() - 0.5) * 0.7,
-            (Math.random() - 0.5) * 0.7
-          ),
+          angVel: new THREE.Vector3(),
           radius: pieceRadius,
-          coating: 0.04,
+          coating: 0.08,
+          inPan: true,
         });
       }
       controlsRef.current.tossCount = 0;
     };
     spawnBodies();
 
-    // --- SOLID MODIFIER BITS (FACETED CHIPS/FLAKES — ONLY IF ACTIVE) ---
+    // --- SOLID MODIFIER BITS (ONLY WHEN ACTIVE) ---
     const activeMods = SAUCE_MODIFIERS.filter((m) => (sauce.modifiers[m.id] ?? 0) > 0.05);
     const solidCount = activeMods.length > 0 ? 52 : 0;
-    const solidGeo = new THREE.OctahedronGeometry(0.052, 0);
-    const solidMat = new THREE.MeshStandardMaterial({
-      roughness: 0.52,
-      metalness: 0.05,
-    });
+    const solidGeo = new THREE.OctahedronGeometry(0.05, 0);
+    const solidMat = new THREE.MeshStandardMaterial({ roughness: 0.52, metalness: 0.05 });
     const solidInst = new THREE.InstancedMesh(solidGeo, solidMat, Math.max(1, solidCount));
     solidInst.visible = solidCount > 0;
     scene.add(solidInst);
@@ -590,7 +742,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
           ? new THREE.Vector3(1.6, 0.25, 1.1)
           : new THREE.Vector3(0.75, 0.75, 0.75);
         solidBits.push({
-          pos: new THREE.Vector3(Math.cos(a) * r, 0.16 + Math.random() * 0.16, Math.sin(a) * r),
+          pos: new THREE.Vector3(Math.cos(a) * r, 0.24 + Math.random() * 0.14, Math.sin(a) * r),
           vel: new THREE.Vector3(),
           rot: new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6),
           scale: sc,
@@ -611,14 +763,14 @@ export const PanTossVisualizer: React.FC<Props> = ({
     const steamMat = new THREE.MeshBasicMaterial({
       color: 0xf5efe6,
       transparent: true,
-      opacity: 0.038,
+      opacity: 0.035,
       depthWrite: false,
     });
     const steamInst = new THREE.InstancedMesh(steamGeo, steamMat, steamCount);
     scene.add(steamInst);
     const steamPuffs: SteamPuff[] = Array.from({ length: steamCount }, () => ({
       pos: new THREE.Vector3((Math.random() - 0.5) * 2.2, 0.3 + Math.random() * 2.5, (Math.random() - 0.5) * 2.2),
-      vel: new THREE.Vector3((Math.random() - 0.5) * 0.16, 0.42 + Math.random() * 0.32, (Math.random() - 0.5) * 0.16),
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.16, 0.4 + Math.random() * 0.28, (Math.random() - 0.5) * 0.16),
       age: Math.random() * 2.4,
       maxAge: 2.4 + Math.random() * 1.4,
       scale: 0.6 + Math.random() * 0.8,
@@ -627,51 +779,71 @@ export const PanTossVisualizer: React.FC<Props> = ({
     const panPos = new THREE.Vector3(0, 0, 0);
     const prevPanPos = new THREE.Vector3(0, 0, 0);
     const panVel = new THREE.Vector3(0, 0, 0);
+    const prevPanVel = new THREE.Vector3(0, 0, 0);
+    const panAccel = new THREE.Vector3(0, 0, 0);
     let panPitch = 0;
     let prevPanPitch = 0;
     let panPitchVel = 0;
     let phaseLabel = 'Simmering';
+    let waveSheetLife = 0;
+    let waveSheetPower = 0;
 
     const dummy = new THREE.Object3D();
     const tmpLocal = new THREE.Vector3();
     const tmpWorld = new THREE.Vector3();
     const tmpQuat = new THREE.Quaternion();
     const tmpInvQuat = new THREE.Quaternion();
-    const tmpBodyInvQ = new THREE.Quaternion();
     const tmpDeltaQ = new THREE.Quaternion();
     const tmpAxis = new THREE.Vector3();
     const clock = new THREE.Clock();
     let hudFrame = 0;
     let animId = 0;
 
-    // Viscosity-driven SPH fluid parameters
-    const hSmooth = cellSize; // 0.29
-    const hSmooth2 = hSmooth * hSmooth;
-    const coreR = 0.165; // incompressible equilibrium spacing
-    const pressureK = 22.0 - viscNorm * 4.5;
-    const cohesionK = (2.6 + viscNorm * 10.5) * (0.45 + 0.55 * sauce.emulsionCohesion);
-    const xsphK = (0.045 + viscNorm * 0.28) * (0.5 + 0.5 * sauce.emulsionCohesion);
     const clingHoldTimeBase =
-      (1.5 + viscNorm * 5.8) *
+      (1.6 + viscNorm * 5.2) *
       (0.55 + pasta.creviceIndex * 0.65 + pasta.cavityVolume * 0.35) *
       (sauce.bronzeDie ? 1.25 : 0.82);
-    const coatRate = 0.085 / Math.max(8, sim.tossSaturationTimeS);
+    const coatRate = 0.095 / Math.max(8, sim.tossSaturationTimeS);
+
+    // Helper to stamp a ripple into the polar shallow-water grid at pan-local (lx, lz)
+    const stampPoolRipple = (lx: number, lz: number, strength: number) => {
+      const r = Math.hypot(lx, lz);
+      if (r > POOL_R) return;
+      const ir = Math.min(RAD_SEGS, Math.max(0, Math.round((r / POOL_R) * RAD_SEGS)));
+      if (ir === 0) {
+        poolV[0] += strength;
+        return;
+      }
+      let a = Math.atan2(lz, lx);
+      if (a < 0) a += Math.PI * 2;
+      const ia = Math.floor((a / (Math.PI * 2)) * ANG_SEGS) % ANG_SEGS;
+      const idx = 1 + (ir - 1) * ANG_SEGS + ia;
+      poolV[idx] += strength;
+      // Spread slightly to immediate neighbors for smooth wavelets
+      const iaL = (ia - 1 + ANG_SEGS) % ANG_SEGS;
+      const iaR = (ia + 1) % ANG_SEGS;
+      poolV[1 + (ir - 1) * ANG_SEGS + iaL] += strength * 0.45;
+      poolV[1 + (ir - 1) * ANG_SEGS + iaR] += strength * 0.45;
+    };
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
       const rawDt = Math.min(0.033, clock.getDelta());
-      const dt = rawDt * (controlsRef.current.slowMo ? 0.28 : 0.64);
+      const dt = rawDt * (controlsRef.current.slowMo ? 0.28 : 0.62);
       const ctrl = controlsRef.current;
+      const tSim = clock.elapsedTime;
+      sauceUniforms.uTime.value = tSim;
 
       if (ctrl.resetRequested) {
         ctrl.resetRequested = false;
         spawnBodies();
-        spawnFluid();
         spawnSolids();
+        resetPool();
+        waveSheetLife = 0;
       }
 
       // --- 1. SMOOTH 4-PHASE CHEF SAUTÉ PAN KINEMATICS ---
-      const tossDuration = 1.05;
+      const tossDuration = 1.1;
       if (ctrl.flickRequested && !ctrl.tossActive) {
         ctrl.flickRequested = false;
         ctrl.tossActive = true;
@@ -683,82 +855,82 @@ export const PanTossVisualizer: React.FC<Props> = ({
           ctrl.tossActive = true;
           ctrl.tossClock = 0;
           ctrl.tossCount += 1;
-          ctrl.tossCooldown = 1.55 - ctrl.intensity * 0.45;
+          ctrl.tossCooldown = 1.6 - ctrl.intensity * 0.45;
         }
       }
 
       prevPanPos.copy(panPos);
+      prevPanVel.copy(panVel);
       prevPanPitch = panPitch;
 
       if (ctrl.tossActive) {
         const prevU = ctrl.tossClock / tossDuration;
         ctrl.tossClock += dt;
         const u = Math.min(1, ctrl.tossClock / tossDuration);
-        const amp = 0.56 + ctrl.intensity * 0.66;
+        const amp = 0.52 + ctrl.intensity * 0.55;
 
         let tx = 0;
         let ty = 0;
         let tp = 0;
-        if (u < 0.35) {
+        if (u < 0.36) {
           phaseLabel = 'Forward Slide';
-          const k = u / 0.35;
+          const k = u / 0.36;
           const ease = Math.sin(k * Math.PI * 0.5);
-          tx = -1.02 * amp * ease;
-          ty = -0.18 * amp * ease;
-          tp = 0.15 * amp * ease;
+          tx = -0.92 * amp * ease;
+          ty = -0.15 * amp * ease;
+          tp = 0.14 * amp * ease;
           for (const b of bodies) {
-            if (b.pos.y < 0.85) b.vel.x -= 1.85 * amp * dt;
+            if (b.inPan) b.vel.x -= 1.35 * amp * dt;
           }
-          const slideAccel = (2.35 - viscNorm * 0.7) * amp * dt;
-          for (let i = 0; i < fluidCount; i++) {
-            if (attachedTo[i] === -1 && py[i] < 0.85) vx[i] -= slideAccel;
-          }
-        } else if (u < 0.62) {
+        } else if (u < 0.64) {
           phaseLabel = 'Wrist Snap';
-          const k = (u - 0.35) / 0.27;
+          const k = (u - 0.36) / 0.28;
           const snap = Math.sin(k * Math.PI * 0.5);
-          tx = (-1.02 + 1.58 * snap) * amp;
-          ty = (-0.18 + 0.72 * Math.sin(k * Math.PI)) * amp;
-          tp = (0.15 - 0.44 * snap) * amp;
+          tx = (-0.92 + 1.42 * snap) * amp;
+          ty = (-0.15 + 0.62 * Math.sin(k * Math.PI)) * amp;
+          tp = (0.14 - 0.38 * snap) * amp;
         } else {
           phaseLabel = 'Catch & Coat';
-          const k = (u - 0.62) / 0.38;
+          const k = (u - 0.64) / 0.36;
           const settle = 1 - Math.pow(1 - k, 2.2);
-          tx = 0.56 * amp * (1 - settle);
-          ty = -0.11 * amp * Math.sin(k * Math.PI);
-          tp = -0.29 * amp * (1 - settle);
+          tx = 0.5 * amp * (1 - settle);
+          ty = -0.09 * amp * Math.sin(k * Math.PI);
+          tp = -0.24 * amp * (1 - settle);
         }
 
         panPos.set(tx, ty, 0);
         panPitch = tp;
 
-        // Cresting wave launch for pasta, 850-particle liquid wave, and solid bits
-        if (prevU < 0.43 && u >= 0.43) {
-          const launchPower = 3.55 + ctrl.intensity * 3.4;
+        // Controlled sauté wave launch: curves UP and BACK toward center of pan, gentle half-flip!
+        if (prevU < 0.44 && u >= 0.44) {
+          const launchPower = 2.95 + ctrl.intensity * 2.15;
+          waveSheetLife = 1.0;
+          waveSheetPower = 0.55 + ctrl.intensity * 0.55;
+
           for (const b of bodies) {
-            const frontBias = Math.max(0, Math.min(1, (-b.pos.x + 1.6) / 3.4));
-            b.vel.y += launchPower * (0.72 + frontBias * 0.56) * (0.9 + Math.random() * 0.2);
-            b.vel.x += (0.95 + frontBias * 2.15) * (0.65 + ctrl.intensity * 0.52);
-            b.vel.z += (Math.random() - 0.5) * 0.85;
-            b.angVel.z -= 3.6 + frontBias * 4.8 + Math.random() * 1.6;
-            b.angVel.x += (Math.random() - 0.5) * 3.0;
-            b.angVel.y += (Math.random() - 0.5) * 2.4;
-          }
-          const scatter = 1.0 - viscNorm * 0.72;
-          for (let i = 0; i < fluidCount; i++) {
-            if (attachedTo[i] !== -1) continue;
-            const frontBias = Math.max(0, Math.min(1, (-px[i] + 1.6) / 3.4));
-            const waveLift = 0.62 + frontBias * (0.68 - viscNorm * 0.14);
-            vy[i] += launchPower * waveLift * (0.88 + (Math.random() - 0.5) * 0.34 * scatter);
-            vx[i] += (0.85 + frontBias * 2.25) * (0.65 + ctrl.intensity * 0.5);
-            vz[i] += (Math.random() - 0.5) * 1.15 * scatter;
+            const relX = b.pos.x - panPos.x;
+            const frontBias = Math.max(0, Math.min(1, (-relX + 1.4) / 2.8));
+            // Arc upward and gently BACK toward pan center (x ~ 0.15)
+            b.vel.y = Math.max(b.vel.y, 0) + launchPower * (0.72 + frontBias * 0.42) * (0.92 + Math.random() * 0.16);
+            const inwardX = (0.15 - relX) * 0.85;
+            b.vel.x = inwardX + (0.45 + frontBias * 0.9) * (0.55 + ctrl.intensity * 0.38);
+            b.vel.z = -b.pos.z * 0.35 + (Math.random() - 0.5) * 0.55;
+
+            // Calm, authentic sauté flip (~1.3 to 2.4 rad/s, never helicopter spinning!)
+            b.angVel.set(
+              (Math.random() - 0.5) * 0.9,
+              (Math.random() - 0.5) * 0.7,
+              -(1.25 + frontBias * 1.15 + Math.random() * 0.45)
+            );
+            b.inPan = false;
           }
           for (const s of solidBits) {
             if (s.attachedTo !== -1) continue;
-            const frontBias = Math.max(0, Math.min(1, (-s.pos.x + 1.6) / 3.4));
-            s.vel.y += launchPower * (0.65 + frontBias * 0.55);
-            s.vel.x += (0.8 + frontBias * 2.0) * (0.65 + ctrl.intensity * 0.5);
-            s.vel.z += (Math.random() - 0.5) * 1.0;
+            const relX = s.pos.x - panPos.x;
+            const frontBias = Math.max(0, Math.min(1, (-relX + 1.4) / 2.8));
+            s.vel.y = launchPower * (0.68 + frontBias * 0.42);
+            s.vel.x = (0.15 - relX) * 0.8 + 0.55 * frontBias;
+            s.vel.z = -s.pos.z * 0.3 + (Math.random() - 0.5) * 0.5;
           }
         }
 
@@ -776,6 +948,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
 
       if (dt > 1e-4) {
         panVel.copy(panPos).sub(prevPanPos).divideScalar(dt);
+        panAccel.copy(panVel).sub(prevPanVel).divideScalar(dt).clampLength(0, 26);
         panPitchVel = (panPitch - prevPanPitch) / dt;
       }
 
@@ -785,70 +958,103 @@ export const PanTossVisualizer: React.FC<Props> = ({
       tmpQuat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), panPitch);
       tmpInvQuat.copy(tmpQuat).invert();
 
-      // --- 2. 3D RIGID-BODY PASTA PHYSICS ---
-      const gravity = -10.0;
+      // --- 2. 3D RIGID-BODY PASTA PHYSICS (CONTAINED INSIDE PAN, CALM TUMBLING) ---
+      const gravity = -9.6;
       let coatSum = 0;
+      const MAX_ANG_SPEED = 2.9;
 
       for (let i = 0; i < bodies.length; i++) {
         const b = bodies[i];
         b.vel.y += gravity * dt;
-        b.vel.multiplyScalar(1 - 0.14 * dt);
+        // Viscous air/sauce drag
+        b.vel.multiplyScalar(1 - (b.inPan ? 0.8 + viscNorm * 1.4 : 0.16) * dt);
         b.pos.addScaledVector(b.vel, dt);
 
+        // Clamp angular speed & apply viscous rotational damping
         const angSpeed = b.angVel.length();
-        if (angSpeed > 1e-4) {
-          tmpAxis.copy(b.angVel).divideScalar(angSpeed);
-          tmpDeltaQ.setFromAxisAngle(tmpAxis, angSpeed * dt);
+        if (angSpeed > MAX_ANG_SPEED) {
+          b.angVel.multiplyScalar(MAX_ANG_SPEED / angSpeed);
+        }
+        const clampedSpeed = b.angVel.length();
+        if (clampedSpeed > 1e-4) {
+          tmpAxis.copy(b.angVel).divideScalar(clampedSpeed);
+          tmpDeltaQ.setFromAxisAngle(tmpAxis, clampedSpeed * dt);
           b.quat.premultiply(tmpDeltaQ).normalize();
         }
-        b.angVel.multiplyScalar(1 - 0.55 * dt);
+        const rotDamp = b.inPan ? 4.2 + viscNorm * 5.8 : 1.15;
+        b.angVel.multiplyScalar(Math.max(0, 1 - rotDamp * dt));
 
+        // Transform into pan-local coordinates for exact containment
         tmpLocal.copy(b.pos).sub(panPos).applyQuaternion(tmpInvQuat);
         const r = Math.hypot(tmpLocal.x, tmpLocal.z);
-        const floorY = panFloorYAt(r) + b.radius * 0.78;
+        const maxR = R_RIM - b.radius * 0.78;
 
-        if (r > R_RIM - b.radius * 0.5 && tmpLocal.y < LIP_HEIGHT + 0.55) {
-          const scaleBack = (R_RIM - b.radius * 0.5) / r;
-          tmpLocal.x *= scaleBack;
-          tmpLocal.z *= scaleBack;
+        // ALL-HEIGHT smooth curved sauté containment: nothing ever falls outside the pan!
+        if (r > maxR) {
+          const invR = 1 / Math.max(1e-4, r);
+          const nxLocal = tmpLocal.x * invR;
+          const nzLocal = tmpLocal.z * invR;
+          tmpLocal.x = nxLocal * maxR;
+          tmpLocal.z = nzLocal * maxR;
           b.pos.copy(tmpLocal).applyQuaternion(tmpQuat).add(panPos);
-          b.vel.x *= -0.4;
-          b.vel.z *= -0.4;
-          b.vel.y = Math.max(b.vel.y, 1.05);
+
+          // Deflect outward radial velocity smoothly inward along the curved rim
+          const vOut = b.vel.x * nxLocal + b.vel.z * nzLocal;
+          if (vOut > 0) {
+            b.vel.x -= nxLocal * vOut * 1.32;
+            b.vel.z -= nzLocal * vOut * 1.32;
+            if (tmpLocal.y < LIP_HEIGHT + 0.35) {
+              b.vel.y = Math.max(b.vel.y, 0.75 + vOut * 0.25);
+            }
+          }
         }
 
-        if (tmpLocal.y < floorY) {
+        const rClamped = Math.min(r, maxR);
+        const floorY = panFloorYAt(rClamped) + b.radius * 0.72;
+        const wasInPan = b.inPan;
+
+        if (tmpLocal.y <= floorY) {
+          b.inPan = true;
+          const impactSpeed = -b.vel.y;
           tmpLocal.y = floorY;
           b.pos.copy(tmpLocal).applyQuaternion(tmpQuat).add(panPos);
+
           const nWorld = panNormalAt(tmpLocal.x, tmpLocal.z).applyQuaternion(tmpQuat);
           const surfVel = panVel.clone();
           surfVel.y += panPitchVel * tmpLocal.x;
           const relVel = b.vel.clone().sub(surfVel);
           const vn = relVel.dot(nWorld);
           if (vn < 0) {
-            const restitution = 0.12;
+            const restitution = 0.08;
             relVel.addScaledVector(nWorld, -(1 + restitution) * vn);
             const tangent = relVel.clone().addScaledVector(nWorld, -relVel.dot(nWorld));
-            relVel.addScaledVector(tangent, -Math.min(0.75, dt * (9 + viscNorm * 8)));
+            relVel.addScaledVector(tangent, -Math.min(0.82, dt * (10 + viscNorm * 10)));
             b.vel.copy(relVel).add(surfVel);
-            b.angVel.z -= tangent.x * 0.85;
-            b.angVel.x += tangent.z * 0.85;
+            // Gentle rolling torque only (no wild spin)
+            b.angVel.z -= tangent.x * 0.22;
+            b.angVel.x += tangent.z * 0.22;
           }
-          b.coating = Math.min(1, b.coating + coatRate * (1.2 + ctrl.intensity) * dt * 16);
-        } else if (ctrl.tossActive && b.pos.y > 0.35) {
-          b.coating = Math.min(1, b.coating + coatRate * (1.5 + ctrl.intensity) * dt * 11);
-        }
 
-        if (b.pos.y < -1.5 || Math.hypot(b.pos.x, b.pos.z) > 4.2) {
-          b.pos.set((Math.random() - 0.5) * 1.3, 1.3, (Math.random() - 0.5) * 1.3);
-          b.vel.set(0, -0.8, 0);
+          // Stamp splash/ripple into the shallow-water sauce pool!
+          if (!wasInPan && impactSpeed > 0.6) {
+            stampPoolRipple(tmpLocal.x, tmpLocal.z, -Math.min(2.6, impactSpeed * 0.42));
+          } else if (relVel.length() > 0.35) {
+            stampPoolRipple(tmpLocal.x, tmpLocal.z, -0.18 * (1 - viscNorm * 0.45));
+          }
+
+          b.coating = Math.min(1, b.coating + coatRate * (1.2 + ctrl.intensity) * dt * 16);
+        } else {
+          b.inPan = false;
+          if (ctrl.tossActive && b.pos.y > 0.35) {
+            b.coating = Math.min(1, b.coating + coatRate * (1.5 + ctrl.intensity) * dt * 11);
+          }
         }
 
         coatSum += b.coating;
       }
 
-      // Pasta-to-pasta collisions
-      const minDist = pieceRadius * 1.72;
+      // Pasta-to-pasta soft collisions (keeps pieces inside pan without exploding)
+      const minDist = pieceRadius * 1.65;
       for (let i = 0; i < bodies.length; i++) {
         for (let j = i + 1; j < bodies.length; j++) {
           const a = bodies[i];
@@ -859,7 +1065,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
           const d2 = dx * dx + dy * dy + dz * dz;
           if (d2 > 1e-5 && d2 < minDist * minDist) {
             const d = Math.sqrt(d2);
-            const overlap = (minDist - d) * 0.36;
+            const overlap = (minDist - d) * 0.34;
             const nx = dx / d;
             const ny = dy / d;
             const nz = dz / d;
@@ -869,13 +1075,13 @@ export const PanTossVisualizer: React.FC<Props> = ({
             b.pos.x += nx * overlap;
             b.pos.y += ny * overlap;
             b.pos.z += nz * overlap;
-            a.vel.x -= nx * overlap * 2.8;
-            a.vel.y -= ny * overlap * 2.8;
-            a.vel.z -= nz * overlap * 2.8;
-            b.vel.x += nx * overlap * 2.8;
-            b.vel.y += ny * overlap * 2.8;
-            b.vel.z += nz * overlap * 2.8;
-            const diff = (a.coating - b.coating) * 0.12;
+            a.vel.x -= nx * overlap * 2.1;
+            a.vel.y -= ny * overlap * 2.1;
+            a.vel.z -= nz * overlap * 2.1;
+            b.vel.x += nx * overlap * 2.1;
+            b.vel.y += ny * overlap * 2.1;
+            b.vel.z += nz * overlap * 2.1;
+            const diff = (a.coating - b.coating) * 0.14;
             a.coating -= diff * 0.4;
             b.coating += diff * 0.4;
           }
@@ -888,256 +1094,169 @@ export const PanTossVisualizer: React.FC<Props> = ({
         b.uniforms.uCoat.value = b.coating;
       }
 
-      // --- 3. 850-PARTICLE SPATIAL-HASH SPH VISCOUS LIQUID SIMULATION (2 SUBSTEPS) ---
+      // --- 3. 2D POLAR SHALLOW-WATER SAUCE WAVE SOLVER ---
+      // Thin sauces have faster, livelier waves; thick sauces have slow, heavy, heavily damped waves
+      const cWave = 14.5 - viscNorm * 9.2;
+      const waveDamp = 1.65 + viscNorm * 4.4;
+      const sloshForceX = -panAccel.x * (0.042 - viscNorm * 0.014) - Math.sin(panPitch) * (1.35 - viscNorm * 0.45);
       const subSteps = 2;
       const subDt = dt / subSteps;
-      const attachProb = (0.045 + viscNorm * 0.16 + pasta.creviceIndex * 0.09) * (sauce.bronzeDie ? 1.15 : 0.85);
-      const tSim = clock.elapsedTime;
-      const cosP = Math.cos(-panPitch);
-      const sinP = Math.sin(-panPitch);
-      const cosPf = Math.cos(panPitch);
-      const sinPf = Math.sin(panPitch);
 
       for (let step = 0; step < subSteps; step++) {
-        // Build spatial hash
-        cellHead.fill(-1);
-        for (let i = 0; i < fluidCount; i++) {
-          if (attachedTo[i] !== -1) continue;
-          const cx = Math.floor(px[i] * invCellSize);
-          const cy = Math.floor(py[i] * invCellSize);
-          const cz = Math.floor(pz[i] * invCellSize);
-          const h = hashCoords(cx, cy, cz);
-          cellNext[i] = cellHead[h];
-          cellHead[h] = i;
-        }
+        // Center node (0): average of inner ring (ir = 1)
+        let ring1Sum = 0;
+        for (let ia = 0; ia < ANG_SEGS; ia++) ring1Sum += poolH[1 + ia];
+        const lap0 = ring1Sum / ANG_SEGS - poolH[0];
+        poolV[0] = (poolV[0] + lap0 * cWave * subDt) * Math.max(0, 1 - waveDamp * subDt);
+        poolNextH[0] = Math.max(-0.18, Math.min(0.42, poolH[0] + poolV[0] * subDt));
 
-        // Pairwise SPH pressure + surface-tension cohesion + XSPH viscosity
-        for (let i = 0; i < fluidCount; i++) {
-          if (attachedTo[i] !== -1) continue;
-          const xi = px[i];
-          const yi = py[i];
-          const zi = pz[i];
-          const cx0 = Math.floor(xi * invCellSize);
-          const cy0 = Math.floor(yi * invCellSize);
-          const cz0 = Math.floor(zi * invCellSize);
+        for (let ir = 1; ir <= RAD_SEGS; ir++) {
+          const row = 1 + (ir - 1) * ANG_SEGS;
+          const rowIn = ir === 1 ? -1 : 1 + (ir - 2) * ANG_SEGS;
+          const rowOut = ir === RAD_SEGS ? -1 : 1 + ir * ANG_SEGS;
+          const rNorm = ir / RAD_SEGS;
 
-          for (let ox = -1; ox <= 1; ox++) {
-            for (let oy = -1; oy <= 1; oy++) {
-              for (let oz = -1; oz <= 1; oz++) {
-                let j = cellHead[hashCoords(cx0 + ox, cy0 + oy, cz0 + oz)];
-                while (j !== -1) {
-                  if (j > i) {
-                    const dx = px[j] - xi;
-                    const dy = py[j] - yi;
-                    const dz = pz[j] - zi;
-                    const d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 > 1e-6 && d2 < hSmooth2) {
-                      const d = Math.sqrt(d2);
-                      const invD = 1 / d;
-                      const nx = dx * invD;
-                      const ny = dy * invD;
-                      const nz = dz * invD;
+          for (let ia = 0; ia < ANG_SEGS; ia++) {
+            const idx = row + ia;
+            const iaL = (ia - 1 + ANG_SEGS) % ANG_SEGS;
+            const iaR = (ia + 1) % ANG_SEGS;
+            const hC = poolH[idx];
+            const hIn = rowIn === -1 ? poolH[0] : poolH[rowIn + ia];
+            const hOut = rowOut === -1 ? hC : poolH[rowOut + ia];
+            const hL = poolH[row + iaL];
+            const hR = poolH[row + iaR];
 
-                      if (d < coreR) {
-                        const push = ((coreR - d) / coreR) * pressureK * subDt;
-                        vx[i] -= nx * push;
-                        vy[i] -= ny * push;
-                        vz[i] -= nz * push;
-                        vx[j] += nx * push;
-                        vy[j] += ny * push;
-                        vz[j] += nz * push;
-                      } else {
-                        const t = 1 - (d - coreR) / (hSmooth - coreR);
-                        const pull = t * (1 - t) * 4 * cohesionK * subDt;
-                        vx[i] += nx * pull;
-                        vy[i] += ny * pull;
-                        vz[i] += nz * pull;
-                        vx[j] -= nx * pull;
-                        vy[j] -= ny * pull;
-                        vz[j] -= nz * pull;
-                      }
+            const lap = (hIn + hOut + hL + hR) * 0.25 - hC;
+            // Sloshing tilt drive proportional to x position inside pan
+            const sloshDrive = sloshForceX * (poolBaseX[idx] / POOL_R) * (0.4 + 0.6 * rNorm);
+            // Subtle simmering micro-undulation
+            const simmerDrive =
+              Math.sin(poolBaseX[idx] * 3.8 + tSim * 3.6) *
+              Math.cos(poolBaseZ[idx] * 3.8 - tSim * 2.9) *
+              0.08 *
+              heatNorm *
+              (1 - viscNorm * 0.7);
 
-                      const w = 1 - d / hSmooth;
-                      const blend = xsphK * w * 0.5;
-                      const dvx = (vx[j] - vx[i]) * blend;
-                      const dvy = (vy[j] - vy[i]) * blend;
-                      const dvz = (vz[j] - vz[i]) * blend;
-                      vx[i] += dvx;
-                      vy[i] += dvy;
-                      vz[i] += dvz;
-                      vx[j] -= dvx;
-                      vy[j] -= dvy;
-                      vz[j] -= dvz;
-                    }
-                  }
-                  j = cellNext[j];
-                }
-              }
-            }
+            poolV[idx] =
+              (poolV[idx] + (lap * cWave + sloshDrive + simmerDrive) * subDt) *
+              Math.max(0, 1 - waveDamp * subDt);
+            // Soft restoring force so average level stays conserved
+            poolV[idx] -= hC * (0.65 + viscNorm * 0.5) * subDt;
+            poolNextH[idx] = Math.max(-0.19, Math.min(0.58, hC + poolV[idx] * subDt));
           }
         }
-
-        // Integrate, interact with tumbling pasta, and confine in pan
-        const airDrag = 1 - (0.14 + viscNorm * 0.45) * subDt;
-        const wallFric = Math.min(0.88, subDt * (3.2 + viscNorm * 14.5));
-
-        for (let i = 0; i < fluidCount; i++) {
-          const hostIdx = attachedTo[i];
-          if (hostIdx !== -1) {
-            const host = bodies[hostIdx];
-            clingTimer[i] -= subDt;
-            // Slow viscous ooze downward before dripping off
-            const ooze = (1.15 - viscNorm * 0.9) * 0.11 * subDt;
-            locY[i] -= ooze;
-            const len = Math.hypot(locX[i], locY[i], locZ[i]) || 0.1;
-            const targetR = (host.radius * 0.86) / len;
-            locX[i] *= targetR;
-            locY[i] *= targetR;
-            locZ[i] *= targetR;
-
-            tmpWorld.set(locX[i], locY[i], locZ[i]).applyQuaternion(host.quat).add(host.pos);
-            px[i] = tmpWorld.x;
-            py[i] = tmpWorld.y;
-            pz[i] = tmpWorld.z;
-            vx[i] = host.vel.x;
-            vy[i] = host.vel.y;
-            vz[i] = host.vel.z;
-
-            if (clingTimer[i] <= 0 || (host.vel.length() > 6.4 && Math.random() < (1 - viscNorm) * 0.025)) {
-              attachedTo[i] = -1;
-              vy[i] -= 0.35;
-            }
-            continue;
-          }
-
-          vy[i] += gravity * subDt;
-          if (!ctrl.tossActive && py[i] < 0.32) {
-            const simAmp = 0.16 * (1.1 - viscNorm * 0.72) * heatNorm * subDt;
-            vx[i] += Math.sin(pz[i] * 3.4 + tSim * 3.2) * simAmp;
-            vz[i] += Math.cos(px[i] * 3.4 - tSim * 2.8) * simAmp;
-          }
-          vx[i] *= airDrag;
-          vy[i] *= airDrag;
-          vz[i] *= airDrag;
-          px[i] += vx[i] * subDt;
-          py[i] += vy[i] * subDt;
-          pz[i] += vz[i] * subDt;
-
-          // Pasta-liquid interaction (only on substep 0 for speed)
-          if (step === 0) {
-            for (let bi = 0; bi < bodies.length; bi++) {
-              const host = bodies[bi];
-              const dx = px[i] - host.pos.x;
-              const dy = py[i] - host.pos.y;
-              const dz = pz[i] - host.pos.z;
-              const hitR = host.radius * 1.06;
-              const d2 = dx * dx + dy * dy + dz * dz;
-              if (d2 < hitR * hitR) {
-                if (Math.random() < attachProb * 0.14) {
-                  attachedTo[i] = bi;
-                  const dLen = Math.sqrt(d2) || 0.1;
-                  const s = (host.radius * 0.86) / dLen;
-                  tmpBodyInvQ.copy(host.quat).invert();
-                  tmpLocal.set(dx * s, dy * s, dz * s).applyQuaternion(tmpBodyInvQ);
-                  locX[i] = tmpLocal.x;
-                  locY[i] = tmpLocal.y;
-                  locZ[i] = tmpLocal.z;
-                  clingTimer[i] = clingHoldTimeBase * (0.5 + Math.random() * 0.9);
-                  host.coating = Math.min(1, host.coating + 0.008);
-                  break;
-                } else {
-                  const d = Math.sqrt(d2) || 0.1;
-                  const push = (hitR - d) * 0.55;
-                  px[i] += (dx / d) * push;
-                  py[i] += (dy / d) * push;
-                  pz[i] += (dz / d) * push;
-                  const drag = 0.16 + viscNorm * 0.36;
-                  vx[i] += (host.vel.x - vx[i]) * drag;
-                  vy[i] += (host.vel.y - vy[i]) * drag;
-                  vz[i] += (host.vel.z - vz[i]) * drag;
-                  host.coating = Math.min(1, host.coating + 0.003);
-                }
-              }
-            }
-          }
-
-          if (attachedTo[i] !== -1) continue;
-
-          // Pan local transform (fast 2D Z-rotation)
-          const rx = px[i] - panPos.x;
-          const ry = py[i] - panPos.y;
-          const lx = rx * cosP - ry * sinP;
-          let ly = rx * sinP + ry * cosP;
-          let lz = pz[i];
-          let r = Math.hypot(lx, lz);
-
-          let clx = lx;
-          if (r > R_RIM - 0.11 && ly < LIP_HEIGHT + 0.48) {
-            const sb = (R_RIM - 0.11) / r;
-            clx *= sb;
-            lz *= sb;
-            r = R_RIM - 0.11;
-            vx[i] *= -0.22;
-            vz[i] *= -0.22;
-          }
-
-          const floorY = panFloorYAt(r) + 0.065;
-          if (ly < floorY) {
-            ly = floorY;
-            px[i] = clx * cosPf - ly * sinPf + panPos.x;
-            py[i] = clx * sinPf + ly * cosPf + panPos.y;
-            pz[i] = lz;
-
-            const nWorld = panNormalAt(clx, lz).applyQuaternion(tmpQuat);
-            const svx = panVel.x;
-            const svy = panVel.y + panPitchVel * clx;
-            const svz = panVel.z;
-            let rvx = vx[i] - svx;
-            let rvy = vy[i] - svy;
-            let rvz = vz[i] - svz;
-            const vn = rvx * nWorld.x + rvy * nWorld.y + rvz * nWorld.z;
-            if (vn < 0) {
-              rvx -= 1.03 * vn * nWorld.x;
-              rvy -= 1.03 * vn * nWorld.y;
-              rvz -= 1.03 * vn * nWorld.z;
-              const vtDot = rvx * nWorld.x + rvy * nWorld.y + rvz * nWorld.z;
-              const txv = rvx - vtDot * nWorld.x;
-              const tyv = rvy - vtDot * nWorld.y;
-              const tzv = rvz - vtDot * nWorld.z;
-              rvx -= txv * wallFric;
-              rvy -= tyv * wallFric;
-              rvz -= tzv * wallFric;
-              vx[i] = rvx + svx;
-              vy[i] = rvy + svy;
-              vz[i] = rvz + svz;
-            }
-          } else if (clx !== lx) {
-            px[i] = clx * cosPf - ly * sinPf + panPos.x;
-            py[i] = clx * sinPf + ly * cosPf + panPos.y;
-            pz[i] = lz;
-          }
-
-          if (py[i] < -1.4 || Math.hypot(px[i], pz[i]) > 3.6) {
-            px[i] = (Math.random() - 0.5) * 1.4;
-            py[i] = 0.25;
-            pz[i] = (Math.random() - 0.5) * 1.4;
-            vx[i] = 0;
-            vy[i] = 0;
-            vz[i] = 0;
-          }
-        }
+        poolH.set(poolNextH);
       }
 
-      // Copy 850 fluid positions to GPU buffer for SSFR rendering
-      for (let i = 0; i < fluidCount; i++) {
-        const i3 = i * 3;
-        posOut[i3] = px[i];
-        posOut[i3 + 1] = py[i];
-        posOut[i3 + 2] = pz[i];
+      // Write pool mesh vertices hugging the pan curvature
+      const pPosAttr = poolGeo.attributes.position as THREE.BufferAttribute;
+      const pDepAttr = poolGeo.attributes.aDepth as THREE.BufferAttribute;
+      for (let i = 0; i < poolVertCount; i++) {
+        const bx = poolBaseX[i];
+        const bz = poolBaseZ[i];
+        const fl = poolBaseFloor[i];
+        const surfY = Math.max(fl + 0.012, restPoolLevel + poolH[i]);
+        const depth = Math.max(0, surfY - fl);
+        poolPositions[i * 3] = bx;
+        poolPositions[i * 3 + 1] = surfY;
+        poolPositions[i * 3 + 2] = bz;
+        poolDepths[i] = depth;
       }
-      ssfr.markParticlesUpdated();
+      pPosAttr.needsUpdate = true;
+      pDepAttr.needsUpdate = true;
+      poolGeo.computeVertexNormals();
 
-      // --- 4. SOLID MODIFIER BITS (ONLY WHEN ACTIVE) ---
+      // --- 4. DYNAMIC 3D LAUNCHING SAUCE WAVE SHEET (DURING TOSS) ---
+      if (waveSheetLife > 0.005) {
+        waveSheetLife = Math.max(0, waveSheetLife - dt * (1.28 - viscNorm * 0.28));
+        const p = 1 - waveSheetLife; // 0 -> 1 over arc
+        const arch = Math.sin(p * Math.PI);
+        const sheetHeight = (0.75 + waveSheetPower * 0.85) * arch;
+        sheetMesh.visible = arch > 0.04;
+        if (sheetMesh.visible) {
+          const sPosAttr = sheetGeo.attributes.position as THREE.BufferAttribute;
+          const sDepAttr = sheetGeo.attributes.aDepth as THREE.BufferAttribute;
+          for (let iv = 0; iv <= SHEET_V; iv++) {
+            const v = iv / SHEET_V; // 0 = base near front lip, 1 = curling crest
+            for (let iu = 0; iu <= SHEET_U; iu++) {
+              const u = iu / SHEET_U; // 0..1 across width (Z)
+              const idx = iv * (SHEET_U + 1) + iu;
+              const zNorm = (u - 0.5) * 2; // -1..1
+              const widthEnv = Math.sqrt(Math.max(0, 1 - zNorm * zNorm * 0.85));
+              const z = zNorm * 1.48 * (1 - v * 0.16);
+              // Curls from front lip (-X) up and back over the pan (+X)
+              const curlAngle = v * Math.PI * (0.68 + p * 0.35);
+              const x = panPos.x - 1.55 + p * 1.05 + Math.sin(curlAngle) * (0.65 + v * 0.72) + (1 - widthEnv) * 0.35;
+              const ripple = Math.sin(u * Math.PI * 5 + tSim * 7) * 0.06 * (1 - viscNorm * 0.65) * v;
+              const y =
+                panPos.y +
+                restPoolLevel +
+                Math.sin(v * Math.PI * 0.82) * sheetHeight * widthEnv +
+                ripple;
+              sheetPos[idx * 3] = x;
+              sheetPos[idx * 3 + 1] = Math.max(panPos.y + 0.12, y);
+              sheetPos[idx * 3 + 2] = z;
+              sheetDepth[idx] = Math.max(0.02, (0.34 + viscNorm * 0.28) * widthEnv * arch * (1 - v * 0.45));
+            }
+          }
+          sPosAttr.needsUpdate = true;
+          sDepAttr.needsUpdate = true;
+          sheetGeo.computeVertexNormals();
+        }
+      } else {
+        sheetMesh.visible = false;
+      }
+
+      // --- 5. CONTINUOUS VISCOUS SAUCE TENDRILS (AIRBORNE PASTA -> SAUCE POOL) ---
+      const maxTendrilLen = 0.85 + viscNorm * 1.35;
+      const baseTendrilR = 0.024 + viscNorm * 0.032;
+      let tIdx = 0;
+      for (let bi = 0; bi < bodies.length && tIdx < MAX_TENDRILS; bi++) {
+        const b = bodies[bi];
+        if (b.inPan || b.coating < 0.12) continue;
+        const poolWorldY = panPos.y + restPoolLevel;
+        const heightAbove = b.pos.y - b.radius * 0.5 - poolWorldY;
+        if (heightAbove > 0.12 && heightAbove < maxTendrilLen) {
+          const tm = tendrilMeshes[tIdx++];
+          tm.mesh.visible = true;
+          const stretch = heightAbove / maxTendrilLen;
+          const topX = b.pos.x;
+          const topY = b.pos.y - b.radius * 0.35;
+          const topZ = b.pos.z;
+          const botX = b.pos.x - b.vel.x * 0.08;
+          const botY = poolWorldY - 0.02;
+          const botZ = b.pos.z - b.vel.z * 0.08;
+          const midX = (topX + botX) * 0.5 - b.vel.x * 0.05;
+          const midY = (topY + botY) * 0.5;
+          const midZ = (topZ + botZ) * 0.5 - b.vel.z * 0.05;
+
+          for (let s = 0; s <= TENDRIL_SEGS; s++) {
+            const frac = s / TENDRIL_SEGS;
+            const inv = 1 - frac;
+            // Quadratic Bezier centerline
+            const cx = inv * inv * topX + 2 * inv * frac * midX + frac * frac * botX;
+            const cy = inv * inv * topY + 2 * inv * frac * midY + frac * frac * botY;
+            const cz = inv * inv * topZ + 2 * inv * frac * midZ + frac * frac * botZ;
+            // Hourglass necking in the middle as it stretches
+            const neck = 0.28 + 0.72 * Math.pow(Math.abs(frac - 0.5) * 2, 1.5);
+            const rad = baseTendrilR * neck * (1 - stretch * 0.65);
+            for (let r = 0; r <= TENDRIL_RAD; r++) {
+              const a = (r / TENDRIL_RAD) * Math.PI * 2;
+              const vi = (s * (TENDRIL_RAD + 1) + r) * 3;
+              tm.pos[vi] = cx + Math.cos(a) * rad;
+              tm.pos[vi + 1] = cy;
+              tm.pos[vi + 2] = cz + Math.sin(a) * rad;
+            }
+          }
+          (tm.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+          tm.geo.computeVertexNormals();
+        }
+      }
+      for (let k = tIdx; k < MAX_TENDRILS; k++) {
+        tendrilMeshes[k].mesh.visible = false;
+      }
+
+      // --- 6. SOLID MODIFIER BITS (CONTAINED INSIDE PAN) ---
       if (solidCount > 0) {
         for (let i = 0; i < solidCount; i++) {
           const s = solidBits[i];
@@ -1149,7 +1268,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
             if (s.clingTimer <= 0) s.attachedTo = -1;
           } else {
             s.vel.y += gravity * dt;
-            s.vel.multiplyScalar(1 - 0.25 * dt);
+            s.vel.multiplyScalar(1 - 0.35 * dt);
             s.pos.addScaledVector(s.vel, dt);
 
             for (let bi = 0; bi < bodies.length; bi++) {
@@ -1173,21 +1292,22 @@ export const PanTossVisualizer: React.FC<Props> = ({
             if (s.attachedTo === -1) {
               tmpLocal.copy(s.pos).sub(panPos).applyQuaternion(tmpInvQuat);
               const r = Math.hypot(tmpLocal.x, tmpLocal.z);
-              const floorY = panFloorYAt(r) + 0.08;
-              if (r > R_RIM - 0.14 && tmpLocal.y < LIP_HEIGHT + 0.4) {
-                const sb = (R_RIM - 0.14) / r;
+              const maxSR = R_RIM - 0.2;
+              if (r > maxSR) {
+                const sb = maxSR / r;
                 tmpLocal.x *= sb;
                 tmpLocal.z *= sb;
                 s.pos.copy(tmpLocal).applyQuaternion(tmpQuat).add(panPos);
-                s.vel.x *= -0.3;
-                s.vel.z *= -0.3;
+                s.vel.x *= -0.35;
+                s.vel.z *= -0.35;
               }
+              const floorY = Math.max(panFloorYAt(Math.min(r, maxSR)) + 0.06, restPoolLevel - 0.02);
               if (tmpLocal.y < floorY) {
                 tmpLocal.y = floorY;
                 s.pos.copy(tmpLocal).applyQuaternion(tmpQuat).add(panPos);
-                s.vel.y = Math.max(0, panVel.y * 0.4);
-                s.vel.x = s.vel.x * 0.7 + panVel.x * 0.4;
-                s.vel.z *= 0.7;
+                s.vel.y = Math.max(0, panVel.y * 0.35);
+                s.vel.x = s.vel.x * 0.68 + panVel.x * 0.35;
+                s.vel.z *= 0.68;
               }
             }
           }
@@ -1200,7 +1320,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
         solidInst.instanceMatrix.needsUpdate = true;
       }
 
-      // --- 5. RISING STEAM WISPS ---
+      // --- 7. RISING STEAM WISPS ---
       const showSteam = sauce.temperatureC >= 58;
       steamInst.visible = showSteam;
       if (showSteam) {
@@ -1228,11 +1348,9 @@ export const PanTossVisualizer: React.FC<Props> = ({
       const camY = ctrl.dist * Math.sin(ctrl.phi) + 0.65;
       const camZ = ctrl.dist * Math.cos(ctrl.theta) * Math.cos(ctrl.phi);
       camera.position.set(camX + 0.35, camY, camZ);
-      camera.lookAt(0.12, 0.52, 0);
-      camera.updateMatrixWorld();
+      camera.lookAt(0.12, 0.48, 0);
 
-      // Render opaque 3D scene + Screen-Space Fluid Rendering (SSFR) glossy liquid pass!
-      ssfr.render(renderer, scene, camera, tSim);
+      renderer.render(scene, camera);
 
       hudFrame++;
       if (hudFrame % 10 === 0) {
@@ -1256,14 +1374,12 @@ export const PanTossVisualizer: React.FC<Props> = ({
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(pr);
       renderer.setSize(w, h);
-      ssfr.setSize(w, h, pr);
     };
     window.addEventListener('resize', onResize);
 
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', onResize);
-      ssfr.dispose();
       envTex.dispose();
       pmrem.dispose();
       brushedTex.dispose();
@@ -1272,6 +1388,10 @@ export const PanTossVisualizer: React.FC<Props> = ({
       panMat.dispose();
       copperGeo.dispose();
       copperMat.dispose();
+      poolGeo.dispose();
+      sheetGeo.dispose();
+      sauceMat.dispose();
+      for (const tm of tendrilMeshes) tm.geo.dispose();
       solidGeo.dispose();
       solidMat.dispose();
       steamGeo.dispose();
@@ -1321,7 +1441,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-xs">
           <Flame className="w-3.5 h-3.5 text-[#e8b84b]" />
           <span className="font-medium text-[#f5efe6]">
-            3D SSFR Viscous Fluid · <span className="text-[#e8b84b]">{pasta.name}</span>
+            3D Pan Toss &amp; Shallow-Water Sauce · <span className="text-[#e8b84b]">{pasta.name}</span>
           </span>
         </div>
         <span className="px-2 text-[11px] font-mono-tech text-[#a6998a]">
