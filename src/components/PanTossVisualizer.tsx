@@ -628,20 +628,20 @@ export const PanTossVisualizer: React.FC<Props> = ({
       maxHeight: 1.28,
     };
 
-    const FLUID_PARTICLES = 860;
+    const FLUID_PARTICLES = 1750;
     const panFluidSim = new PanFlipSauceSim({
       particleCount: FLUID_PARTICLES,
       resolution: 18,
       viscosityNorm: viscNorm,
       bowl: panBowl,
       surfaceSamples,
-      visualRadius: 0.115,
+      visualRadius: 0.082,
     });
     const fluidRenderer = new ScreenSpaceFluidRenderer({
       renderer,
       maxParticles: FLUID_PARTICLES,
-      particleRadius: 0.094,
-      footprintScale: 1.78,
+      particleRadius: 0.060,
+      footprintScale: 1.95,
       resolutionScale: 1.0,
       sauceColor,
       viscosityNorm: viscNorm,

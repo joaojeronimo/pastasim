@@ -50,7 +50,7 @@ void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(p, p);
   if (r2 > 1.0) discard;
-  float zCap = max(0.05, vDist - uRadius * vScale * sqrt(1.0 - r2));
+  float zCap = max(0.05, vDist - uRadius * 0.48 * vScale * sqrt(1.0 - r2));
   gl_FragColor = vec4(1.0 / zCap, 0.0, 0.0, 1.0);
 }
 `;
@@ -91,9 +91,9 @@ void main() {
     gl_FragColor = vec4(0.0);
     return;
   }
-  float stp = clamp(uRadiusPx / d0 * 0.14, 1.0, 1.85);
+  float stp = clamp(uRadiusPx / d0 * 0.24, 1.0, 2.8);
   float inv2s2 = 1.0 / (2.0 * uSigmaR * uSigmaR);
-  float inv2sp2 = 1.0 / (2.0 * 3.2 * 3.2);
+  float inv2sp2 = 1.0 / (2.0 * 3.8 * 3.8);
   float sum = d0;
   float wsum = 1.0;
   for (int i = 1; i <= 7; i++) {
@@ -128,7 +128,7 @@ void main() {
   w[0] = 0.28; w[1] = 0.22; w[2] = 0.11; w[3] = 0.03;
   float sum = texture2D(uTex, vUv).r * w[0];
   for (int i = 1; i <= 3; i++) {
-    vec2 off = uDir * uTexel * float(i) * 1.8;
+    vec2 off = uDir * uTexel * float(i) * 2.2;
     sum += (texture2D(uTex, vUv + off).r + texture2D(uTex, vUv - off).r) * w[i];
   }
   gl_FragColor = vec4(sum, 0.0, 0.0, 1.0);
@@ -312,7 +312,7 @@ void main() {
     // Strict depth occlusion against opaque 3D pasta and pan walls
     float depthDiff = sd - (wz - uDepthBias);
     float occl = smoothstep(-0.008, 0.025, depthDiff);
-    float alpha = occl * smoothstep(0.03, 0.28, thickRaw) * smoothstep(0.04, 0.45, cov);
+    float alpha = occl * smoothstep(0.11, 0.42, thickRaw) * smoothstep(0.06, 0.48, cov);
     color = mix(scene, fluidCol, clamp(alpha, 0.0, 1.0));
     if (any(isnan(color)) || any(isinf(color))) color = scene;
   }
@@ -478,7 +478,7 @@ export class ScreenSpaceFluidRenderer {
         uTemporal: { value: 0.0 },
         uTexel: { value: new THREE.Vector2(1 / 512, 1 / 512) },
         uDir: { value: new THREE.Vector2(1, 0) },
-        uSigmaR: { value: this.particleRadius * 2.2 },
+        uSigmaR: { value: this.particleRadius * 3.8 },
         uRecip: { value: 1.0 },
         uRadiusPx: { value: 18.0 },
       },
@@ -660,7 +660,7 @@ export class ScreenSpaceFluidRenderer {
     this.blurMat.uniforms.tPrev.value = this.prevDepthRT.texture;
 
     let srcTex: THREE.Texture = this.depthRT.texture;
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
       // Horizontal
       this.blurMat.uniforms.uTex.value = srcTex;
       this.blurMat.uniforms.uDir.value.set(1, 0);
@@ -673,7 +673,7 @@ export class ScreenSpaceFluidRenderer {
       this.blurMat.uniforms.uTex.value = this.blurPingRT.texture;
       this.blurMat.uniforms.uDir.value.set(0, 1);
       this.blurMat.uniforms.uRecip.value = 0.0;
-      this.blurMat.uniforms.uTemporal.value = pass === 2 && this.hasPrev ? 0.22 : 0.0;
+      this.blurMat.uniforms.uTemporal.value = pass === 3 && this.hasPrev ? 0.22 : 0.0;
       r.setRenderTarget(this.blurPongRT);
       r.render(this.blurScene, this.quadCam);
 

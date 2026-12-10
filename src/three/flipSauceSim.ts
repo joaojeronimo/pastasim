@@ -438,13 +438,13 @@ export class DripFlipSauceSim {
     const { viscosityNorm, trapEfficiency } = opts;
     this.flip.parameters.flipRatio = 0.92 - viscosityNorm * 0.56;
 
-    // Spawn continuous 3D stream from ladle spout
+    // Spawn continuous 3D ribbon stream from ladle spout
     if (isPouring && this.particles.length < this.maxParticles) {
-      const rate = (180 - viscosityNorm * 55) * burstBoost;
+      const rate = (260 - viscosityNorm * 70) * burstBoost;
       this.spawnAccum += rate * dt;
-      const toSpawn = Math.min(18, Math.floor(this.spawnAccum));
+      const toSpawn = Math.min(24, Math.floor(this.spawnAccum));
       this.spawnAccum -= toSpawn;
-      const spoutRad = 0.042 + viscosityNorm * 0.025;
+      const spoutRad = 0.028 + viscosityNorm * 0.018;
       for (let k = 0; k < toSpawn && this.particles.length < this.maxParticles; k++) {
         const a = Math.random() * Math.PI * 2;
         const r = Math.sqrt(Math.random()) * spoutRad;

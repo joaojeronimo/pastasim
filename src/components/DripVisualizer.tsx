@@ -399,7 +399,7 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
     const pastaBoundRadius = Math.max(halfW, halfD, (pastaMaxY - pastaMinY) * 0.5) * 1.25;
 
     // --- 5. REAL 3D FLIP FLUID ENGINE (@triforge/fluid-core) + SCREEN-SPACE FLUID RENDERER ---
-    const DRIP_MAX_PARTICLES = 1150;
+    const DRIP_MAX_PARTICLES = 1550;
     const dripFluidSim = new DripFlipSauceSim({
       maxParticles: DRIP_MAX_PARTICLES,
       viscosityNorm: viscNorm,
@@ -413,8 +413,8 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
     const fluidRenderer = new ScreenSpaceFluidRenderer({
       renderer,
       maxParticles: DRIP_MAX_PARTICLES,
-      particleRadius: 0.096,
-      footprintScale: 2.15,
+      particleRadius: 0.062,
+      footprintScale: 2.05,
       resolutionScale: 1.0,
       sauceColor,
       viscosityNorm: viscNorm,
