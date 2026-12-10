@@ -14,6 +14,7 @@ import {
 import { PastaShape } from '../data/pastaShapes';
 import { SauceState } from '../data/sauces';
 import { RankedShapeEntry, SimulationResult } from '../physics/simulationEngine';
+import { PastaIcon } from './PastaIcon';
 
 interface Props {
   pasta: PastaShape;
@@ -553,6 +554,7 @@ export const AnalyticsPanel: React.FC<Props> = ({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="font-mono-tech text-[11px] text-[#a6998a] w-6">#{globalRank}</span>
+                    <PastaIcon shapeId={entry.shape.id} size={22} active={isSelected} />
                     <span className="font-medium text-sm text-[#f5efe6] truncate">
                       {entry.shape.name}
                     </span>
