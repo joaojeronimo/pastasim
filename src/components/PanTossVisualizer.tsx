@@ -55,6 +55,20 @@ interface SteamPuff {
   scale: number;
 }
 
+interface ClingBeadAnchor {
+  localPos: THREE.Vector3;
+  localQuat: THREE.Quaternion;
+  crevice: number;
+  baseScale: number;
+}
+
+interface RunoffDroplet {
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  scale: number;
+}
+
 const R_FLAT = 1.62;
 const R_RIM = 2.68;
 const LIP_HEIGHT = 1.02;
@@ -119,10 +133,13 @@ function createSauceCoatedPastaMaterial(
     uSeed: { value: seed },
   };
 
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: bronzeDie ? 0.76 : 0.42,
-    metalness: 0.02,
+    roughness: bronzeDie ? 0.86 : 0.44,
+    metalness: 0.01,
+    clearcoat: 0.88,
+    clearcoatRoughness: 0.12,
+    reflectivity: 0.55,
     side: THREE.DoubleSide,
   });
 
@@ -145,9 +162,9 @@ function createSauceCoatedPastaMaterial(
         `#include <begin_vertex>
         vCrevice = crevice;
         vLocalPos = position;
-        float waveNoise = sin(position.x * 10.0 + uSeed) * cos(position.y * 12.0 - uSeed) * sin(position.z * 9.0);
-        float coatField = clamp(uCoat * 1.48 + crevice * 0.65 + waveNoise * 0.14 - 0.30, 0.0, 1.0);
-        float swell = smoothstep(0.25, 0.95, coatField) * (0.008 + uVisc * 0.018) * uCoat;
+        float waveNoise = sin(position.x * 11.0 + uSeed) * cos(position.y * 13.0 - uSeed) * sin(position.z * 10.0);
+        float coatField = clamp(uCoat * 1.65 + crevice * 0.72 + waveNoise * 0.14 - 0.18, 0.0, 1.0);
+        float swell = smoothstep(0.18, 0.90, coatField) * (0.016 + uVisc * 0.028) * uCoat;
         transformed += objectNormal * swell;`
       );
 
@@ -164,28 +181,28 @@ function createSauceCoatedPastaMaterial(
         varying float vCrevice;
         varying vec3 vLocalPos;
         float sauceMaskFn() {
-          float n = sin(vLocalPos.x * 13.0 + uSeed) * cos(vLocalPos.y * 14.0 + uSeed * 0.7) * 0.5 + 0.5;
-          float n2 = sin(vLocalPos.z * 17.0 - uSeed * 1.3) * 0.5 + 0.5;
+          float n = sin(vLocalPos.x * 14.0 + uSeed) * cos(vLocalPos.y * 15.0 + uSeed * 0.7) * 0.5 + 0.5;
+          float n2 = sin(vLocalPos.z * 18.0 - uSeed * 1.3) * 0.5 + 0.5;
           float patchNoise = mix(n, n2, 0.45);
-          float wetness = uCoat * 1.42 + vCrevice * 0.60 + (patchNoise - 0.5) * 0.32;
-          return smoothstep(0.38, 0.74, wetness);
+          float wetness = uCoat * 1.58 + vCrevice * 0.72 + (patchNoise - 0.5) * 0.24;
+          return smoothstep(0.24, 0.62, wetness);
         }`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         float sMask = sauceMaskFn();
-        float grain = sin(vLocalPos.x * 78.0) * cos(vLocalPos.y * 74.0) * sin(vLocalPos.z * 70.0) * 0.032;
+        float grain = sin(vLocalPos.x * 78.0) * cos(vLocalPos.y * 74.0) * sin(vLocalPos.z * 70.0) * 0.036;
         vec3 pastaCol = uSemolina * (1.0 + grain);
-        float deepPool = smoothstep(0.45, 0.95, vCrevice) * sMask * (0.42 + uVisc * 0.38);
+        float deepPool = smoothstep(0.32, 0.88, vCrevice) * sMask * (0.52 + uVisc * 0.36);
         vec3 sauceShade = mix(uSauceColor, uSauceDeep, deepPool);
-        diffuseColor.rgb = mix(pastaCol, sauceShade, sMask * (0.68 + uVisc * 0.30));`
+        diffuseColor.rgb = mix(pastaCol, sauceShade, sMask * (0.86 + uVisc * 0.13));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float sMaskR = sauceMaskFn();
-        roughnessFactor = mix(roughnessFactor, 0.14 + (1.0 - uVisc) * 0.08, sMaskR * 0.9);`
+        roughnessFactor = mix(roughnessFactor, 0.08 + (1.0 - uVisc) * 0.07, sMaskR * 0.96);`
       );
   };
 
@@ -283,7 +300,9 @@ export const PanTossVisualizer: React.FC<Props> = ({
   const [camPreset, setCamPreset] = useState<CameraPreset>('threeQuarter');
   const [hud, setHud] = useState({
     tosses: 0,
-    avgCoat: 8,
+    avgCoat: 18,
+    heldG: 12,
+    slipCount: 0,
     regime: 'Velvety',
     phase: 'Simmering',
   });
@@ -627,10 +646,10 @@ export const PanTossVisualizer: React.FC<Props> = ({
     sheetMesh.visible = false;
     scene.add(sheetMesh);
 
-    // 3) Smooth viscous sauce tendrils stretching from airborne coated pasta to pool
-    const MAX_TENDRILS = 10;
+    // 3) Smooth viscous sauce bridges (pasta-to-pasta AND pasta-to-pool)
+    const MAX_TENDRILS = 18;
     const TENDRIL_SEGS = 10;
-    const TENDRIL_RAD = 6;
+    const TENDRIL_RAD = 7;
     const tendrilMeshes: { mesh: THREE.Mesh; geo: THREE.BufferGeometry; pos: Float32Array }[] = [];
     for (let t = 0; t < MAX_TENDRILS; t++) {
       const vCount = (TENDRIL_SEGS + 1) * (TENDRIL_RAD + 1);
@@ -672,12 +691,96 @@ export const PanTossVisualizer: React.FC<Props> = ({
     const pieceCount = pasta.category === 'Long Strands' ? 14 : 18;
     const bodies: PastaBody[] = [];
 
+    // Physics-driven equilibrium cling capacity & airborne slip rate
+    const totalClingNorm = Math.min(1, Math.max(0.16, sim.tossBreakdown.totalG / 88));
+    const bronzeGrip = sauce.bronzeDie ? 1.18 : 0.66;
+    const creviceGrip = 0.38 + pasta.creviceIndex * 0.42 + pasta.cavityVolume * 0.28;
+    const maxCling = Math.min(
+      1.0,
+      Math.max(0.2, totalClingNorm * (0.76 + 0.24 * sauce.emulsionCohesion) * (sauce.bronzeDie ? 1.05 : 0.84))
+    );
+    const slipRate = Math.max(
+      0.015,
+      (1.05 - viscNorm * 0.72) * (1.25 - sauce.emulsionCohesion * 0.55) / (bronzeGrip * creviceGrip) * 0.36
+    );
+
+    // Sample real 3D surface vertices on basePastaGeo (biased toward ridges/crevices/bores) for 3D clinging sauce beads
+    const BEADS_PER_PIECE = 10;
+    const beadAnchors: ClingBeadAnchor[] = [];
+    {
+      const posAttr = basePastaGeo.attributes.position as THREE.BufferAttribute;
+      const normAttr = basePastaGeo.attributes.normal as THREE.BufferAttribute;
+      const crevAttr = basePastaGeo.attributes.crevice as THREE.BufferAttribute | undefined;
+      const vCount = posAttr.count;
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const pTmp = new THREE.Vector3();
+      const nTmp = new THREE.Vector3();
+      let attempts = 0;
+      while (beadAnchors.length < BEADS_PER_PIECE && attempts < 800) {
+        attempts++;
+        const idx = Math.floor(((attempts * 7919 + 131) % vCount));
+        const c = crevAttr ? crevAttr.getX(idx) : 0.35;
+        if (Math.random() > c * 0.92 + 0.22) continue;
+        pTmp.fromBufferAttribute(posAttr, idx);
+        nTmp.fromBufferAttribute(normAttr, idx).normalize();
+        // Avoid clumping two anchors right on top of each other
+        let tooClose = false;
+        for (const a of beadAnchors) {
+          if (a.localPos.distanceToSquared(pTmp) < 0.018) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+        const q = new THREE.Quaternion().setFromUnitVectors(upVec, nTmp);
+        beadAnchors.push({
+          localPos: pTmp.clone().addScaledVector(nTmp, 0.012),
+          localQuat: q,
+          crevice: c,
+          baseScale: 0.72 + Math.random() * 0.55,
+        });
+      }
+    }
+
+    const clingBeadGeo = new THREE.SphereGeometry(0.044, 10, 8);
+    const clingBeadMat = new THREE.MeshPhysicalMaterial({
+      color: sauceColor,
+      roughness: 0.09 + viscNorm * 0.05,
+      metalness: 0.0,
+      clearcoat: 0.94,
+      clearcoatRoughness: 0.08,
+      reflectivity: 0.6,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const clingBeadInst = new THREE.InstancedMesh(
+      clingBeadGeo,
+      clingBeadMat,
+      Math.max(1, pieceCount * beadAnchors.length)
+    );
+    scene.add(clingBeadInst);
+
+    // Airborne slip / runoff sauce droplets falling off slippery pasta back into the pan
+    const MAX_RUNOFF = 42;
+    const runoffGeo = new THREE.SphereGeometry(0.032, 8, 6);
+    const runoffInst = new THREE.InstancedMesh(runoffGeo, clingBeadMat, MAX_RUNOFF);
+    scene.add(runoffInst);
+    const runoffDrops: RunoffDroplet[] = Array.from({ length: MAX_RUNOFF }, () => ({
+      active: false,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      scale: 1,
+    }));
+    let totalSlipDrops = 0;
+
     const spawnBodies = () => {
       for (const b of bodies) {
         scene.remove(b.mesh);
         (b.mesh.material as THREE.Material).dispose();
       }
       bodies.length = 0;
+      totalSlipDrops = 0;
+      for (const d of runoffDrops) d.active = false;
       for (let i = 0; i < pieceCount; i++) {
         const { mat, uniforms } = createSauceCoatedPastaMaterial(
           semolinaColor,
@@ -686,6 +789,8 @@ export const PanTossVisualizer: React.FC<Props> = ({
           viscNorm,
           i * 3.17 + 1.2
         );
+        const initCoat = Math.min(maxCling, 0.24 * maxCling + Math.random() * 0.08);
+        uniforms.uCoat.value = initCoat;
         const mesh = new THREE.Mesh(basePastaGeo, mat);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
@@ -710,7 +815,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
           quat,
           angVel: new THREE.Vector3(),
           radius: pieceRadius,
-          coating: 0.08,
+          coating: initCoat,
           inPan: true,
         });
       }
@@ -1042,19 +1147,50 @@ export const PanTossVisualizer: React.FC<Props> = ({
             stampPoolRipple(tmpLocal.x, tmpLocal.z, -0.18 * (1 - viscNorm * 0.45));
           }
 
-          b.coating = Math.min(1, b.coating + coatRate * (1.2 + ctrl.intensity) * dt * 16);
+          // Dipping in the pan sauce pool coats pasta toward physics-driven maxCling
+          const pickupSpeed = coatRate * (1.8 + ctrl.intensity * 1.4) * (1.1 + bronzeGrip * 0.45) * 28;
+          b.coating = Math.min(maxCling, b.coating + (maxCling - b.coating + 0.08) * pickupSpeed * dt);
         } else {
           b.inPan = false;
-          if (ctrl.tossActive && b.pos.y > 0.35) {
-            b.coating = Math.min(1, b.coating + coatRate * (1.5 + ctrl.intensity) * dt * 11);
+          // When airborne through the tossing wave, sauce envelops pasta; when too slippery/thin, excess drains off!
+          if (waveSheetLife > 0.25 && b.pos.y < 1.35) {
+            const waveCoat = coatRate * (1.5 + ctrl.intensity) * 20;
+            b.coating = Math.min(maxCling, b.coating + (maxCling - b.coating + 0.04) * waveCoat * dt);
+          }
+          if (b.coating > 0.14) {
+            const drainAmt = slipRate * b.coating * dt * (0.45 + 0.55 * (1 - b.coating / Math.max(0.25, maxCling) * 0.4));
+            b.coating = Math.max(0.12 * maxCling, b.coating - drainAmt * 0.22);
+            // Spawn visible falling runoff droplets when sauce slips off airborne pasta
+            if (Math.random() < slipRate * dt * 4.8) {
+              for (let di = 0; di < MAX_RUNOFF; di++) {
+                const drop = runoffDrops[di];
+                if (!drop.active) {
+                  drop.active = true;
+                  drop.pos.set(
+                    b.pos.x + (Math.random() - 0.5) * b.radius * 0.9,
+                    b.pos.y - b.radius * 0.45,
+                    b.pos.z + (Math.random() - 0.5) * b.radius * 0.9
+                  );
+                  drop.vel.set(
+                    b.vel.x * 0.45 + (Math.random() - 0.5) * 0.35,
+                    Math.min(-0.3, b.vel.y * 0.3 - 0.5),
+                    b.vel.z * 0.45 + (Math.random() - 0.5) * 0.35
+                  );
+                  drop.scale = 0.7 + (1 - viscNorm * 0.35) * 0.65;
+                  totalSlipDrops += 1;
+                  break;
+                }
+              }
+            }
           }
         }
 
         coatSum += b.coating;
       }
 
-      // Pasta-to-pasta soft collisions (keeps pieces inside pan without exploding)
+      // Pasta-to-pasta soft collisions + viscous sauce cohesion (sauced pasta sticks & tumbles together!)
       const minDist = pieceRadius * 1.65;
+      const cohesionDist = pieceRadius * 2.35;
       for (let i = 0; i < bodies.length; i++) {
         for (let j = i + 1; j < bodies.length; j++) {
           const a = bodies[i];
@@ -1081,18 +1217,61 @@ export const PanTossVisualizer: React.FC<Props> = ({
             b.vel.x += nx * overlap * 2.1;
             b.vel.y += ny * overlap * 2.1;
             b.vel.z += nz * overlap * 2.1;
-            const diff = (a.coating - b.coating) * 0.14;
-            a.coating -= diff * 0.4;
-            b.coating += diff * 0.4;
+            // Transfer clinging sauce evenly on contact
+            const diff = (a.coating - b.coating) * 0.24;
+            a.coating -= diff * 0.5;
+            b.coating += diff * 0.5;
+          } else if (d2 >= minDist * minDist && d2 < cohesionDist * cohesionDist) {
+            // Viscous liquid-bridge damping & mild cohesion between sauced pieces
+            const pairCoat = (a.coating + b.coating) * 0.5;
+            const sticky = pairCoat * (0.25 + viscNorm * 0.75) * sauce.emulsionCohesion;
+            if (sticky > 0.14) {
+              const damp = Math.min(0.28, sticky * dt * 2.4);
+              const dvx = (b.vel.x - a.vel.x) * damp;
+              const dvy = (b.vel.y - a.vel.y) * damp;
+              const dvz = (b.vel.z - a.vel.z) * damp;
+              a.vel.x += dvx;
+              a.vel.y += dvy;
+              a.vel.z += dvz;
+              b.vel.x -= dvx;
+              b.vel.y -= dvy;
+              b.vel.z -= dvz;
+            }
           }
         }
       }
 
-      for (const b of bodies) {
+      const avgCoatFrac = coatSum / Math.max(1, bodies.length);
+
+      // Update pasta transforms, shader uniforms, and 3D clinging sauce beads on every pasta piece
+      let beadIdx = 0;
+      for (let bi = 0; bi < bodies.length; bi++) {
+        const b = bodies[bi];
         b.mesh.position.copy(b.pos);
         b.mesh.quaternion.copy(b.quat);
         b.uniforms.uCoat.value = b.coating;
+
+        for (let ai = 0; ai < beadAnchors.length; ai++) {
+          const anc = beadAnchors[ai];
+          // Threshold: crevices hold beads immediately, smooth faces need higher coating
+          const localCling = Math.max(0, b.coating * 1.35 + anc.crevice * 0.45 - 0.34);
+          if (localCling <= 0.03) {
+            dummy.scale.set(0, 0, 0);
+            dummy.updateMatrix();
+            clingBeadInst.setMatrixAt(beadIdx++, dummy.matrix);
+            continue;
+          }
+          tmpWorld.copy(anc.localPos).applyQuaternion(b.quat).add(b.pos);
+          dummy.position.copy(tmpWorld);
+          dummy.quaternion.copy(b.quat).multiply(anc.localQuat);
+          const s = anc.baseScale * Math.min(1.35, localCling) * (0.58 + viscNorm * 0.62);
+          // Flattened glossy meniscus pooling inside ridges & grooves
+          dummy.scale.set(s * (1.15 + anc.crevice * 0.55), s * (0.38 + viscNorm * 0.25), s * (1.15 + anc.crevice * 0.55));
+          dummy.updateMatrix();
+          clingBeadInst.setMatrixAt(beadIdx++, dummy.matrix);
+        }
       }
+      clingBeadInst.instanceMatrix.needsUpdate = true;
 
       // --- 3. 2D POLAR SHALLOW-WATER SAUCE WAVE SOLVER ---
       // Thin sauces have faster, livelier waves; thick sauces have slow, heavy, heavily damped waves
@@ -1148,6 +1327,9 @@ export const PanTossVisualizer: React.FC<Props> = ({
         poolH.set(poolNextH);
       }
 
+      // Mass-conserving pan pool: as sauce visibly clings to the pasta, the free pool in the pan drops!
+      const currentPoolLevel = Math.max(0.08, restPoolLevel * (1 - avgCoatFrac * 0.52));
+
       // Write pool mesh vertices hugging the pan curvature
       const pPosAttr = poolGeo.attributes.position as THREE.BufferAttribute;
       const pDepAttr = poolGeo.attributes.aDepth as THREE.BufferAttribute;
@@ -1155,7 +1337,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
         const bx = poolBaseX[i];
         const bz = poolBaseZ[i];
         const fl = poolBaseFloor[i];
-        const surfY = Math.max(fl + 0.012, restPoolLevel + poolH[i]);
+        const surfY = Math.max(fl + 0.012, currentPoolLevel + poolH[i]);
         const depth = Math.max(0, surfY - fl);
         poolPositions[i * 3] = bx;
         poolPositions[i * 3 + 1] = surfY;
@@ -1207,54 +1389,167 @@ export const PanTossVisualizer: React.FC<Props> = ({
         sheetMesh.visible = false;
       }
 
-      // --- 5. CONTINUOUS VISCOUS SAUCE TENDRILS (AIRBORNE PASTA -> SAUCE POOL) ---
-      const maxTendrilLen = 0.85 + viscNorm * 1.35;
-      const baseTendrilR = 0.024 + viscNorm * 0.032;
+      // --- 5. CONTINUOUS VISCOUS SAUCE BRIDGES (PASTA-TO-PASTA & PASTA-TO-POOL) ---
+      const maxTendrilLen = 0.95 + viscNorm * 1.45;
+      const baseTendrilR = 0.036 + viscNorm * 0.042;
       let tIdx = 0;
+
+      const writeBridgeMesh = (
+        tm: { mesh: THREE.Mesh; geo: THREE.BufferGeometry; pos: Float32Array },
+        ax: number,
+        ay: number,
+        az: number,
+        mx: number,
+        my: number,
+        mz: number,
+        bx: number,
+        by: number,
+        bz: number,
+        stretch: number,
+        radiusScale: number
+      ) => {
+        tm.mesh.visible = true;
+        // Compute perpendicular basis for tubular cross-section
+        let dx = bx - ax;
+        let dy = by - ay;
+        let dz = bz - az;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        dx /= len;
+        dy /= len;
+        dz /= len;
+        // Pick helper axis not parallel to d
+        const ux = Math.abs(dy) < 0.9 ? 0 : 1;
+        const uy = Math.abs(dy) < 0.9 ? 1 : 0;
+        const uz = 0;
+        let px = dy * uz - dz * uy;
+        let py = dz * ux - dx * uz;
+        let pz = dx * uy - dy * ux;
+        const plen = Math.hypot(px, py, pz) || 1;
+        px /= plen;
+        py /= plen;
+        pz /= plen;
+        const qx = dy * pz - dz * py;
+        const qy = dz * px - dx * pz;
+        const qz = dx * py - dy * px;
+
+        for (let s = 0; s <= TENDRIL_SEGS; s++) {
+          const frac = s / TENDRIL_SEGS;
+          const inv = 1 - frac;
+          const cx = inv * inv * ax + 2 * inv * frac * mx + frac * frac * bx;
+          const cy = inv * inv * ay + 2 * inv * frac * my + frac * frac * by;
+          const cz = inv * inv * az + 2 * inv * frac * mz + frac * frac * bz;
+          const neck = 0.24 + 0.76 * Math.pow(Math.abs(frac - 0.5) * 2, 1.45);
+          const rad = baseTendrilR * radiusScale * neck * Math.max(0.22, 1 - stretch * 0.62);
+          for (let r = 0; r <= TENDRIL_RAD; r++) {
+            const a = (r / TENDRIL_RAD) * Math.PI * 2;
+            const ca = Math.cos(a) * rad;
+            const sa = Math.sin(a) * rad;
+            const vi = (s * (TENDRIL_RAD + 1) + r) * 3;
+            tm.pos[vi] = cx + px * ca + qx * sa;
+            tm.pos[vi + 1] = cy + py * ca + qy * sa;
+            tm.pos[vi + 2] = cz + pz * ca + qz * sa;
+          }
+        }
+        (tm.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        tm.geo.computeVertexNormals();
+      };
+
+      // 5a) Inter-pasta viscous sauce bridges stretching between nearby coated pieces!
+      const maxBridgeDist = pieceRadius * (2.5 + viscNorm * 1.4);
+      const minBridgeDist = pieceRadius * 1.25;
+      if (avgCoatFrac > 0.18 && viscNorm > 0.15) {
+        for (let i = 0; i < bodies.length && tIdx < 10; i++) {
+          const a = bodies[i];
+          if (a.coating < 0.22) continue;
+          for (let j = i + 1; j < bodies.length && tIdx < 10; j++) {
+            const b = bodies[j];
+            if (b.coating < 0.22) continue;
+            const d = a.pos.distanceTo(b.pos);
+            if (d > minBridgeDist && d < maxBridgeDist) {
+              const stretch = (d - minBridgeDist) / (maxBridgeDist - minBridgeDist);
+              const sag = 0.06 + stretch * 0.14;
+              writeBridgeMesh(
+                tendrilMeshes[tIdx++],
+                a.pos.x,
+                a.pos.y,
+                a.pos.z,
+                (a.pos.x + b.pos.x) * 0.5,
+                (a.pos.y + b.pos.y) * 0.5 - sag,
+                (a.pos.z + b.pos.z) * 0.5,
+                b.pos.x,
+                b.pos.y,
+                b.pos.z,
+                stretch,
+                0.85 * Math.min(1, (a.coating + b.coating) * 0.65)
+              );
+            }
+          }
+        }
+      }
+
+      // 5b) Pasta-to-pool viscous sauce tendrils
+      const poolWorldY = panPos.y + currentPoolLevel;
       for (let bi = 0; bi < bodies.length && tIdx < MAX_TENDRILS; bi++) {
         const b = bodies[bi];
-        if (b.inPan || b.coating < 0.12) continue;
-        const poolWorldY = panPos.y + restPoolLevel;
-        const heightAbove = b.pos.y - b.radius * 0.5 - poolWorldY;
-        if (heightAbove > 0.12 && heightAbove < maxTendrilLen) {
-          const tm = tendrilMeshes[tIdx++];
-          tm.mesh.visible = true;
+        if (b.inPan || b.coating < 0.15) continue;
+        const heightAbove = b.pos.y - b.radius * 0.45 - poolWorldY;
+        if (heightAbove > 0.08 && heightAbove < maxTendrilLen) {
           const stretch = heightAbove / maxTendrilLen;
           const topX = b.pos.x;
-          const topY = b.pos.y - b.radius * 0.35;
+          const topY = b.pos.y - b.radius * 0.28;
           const topZ = b.pos.z;
           const botX = b.pos.x - b.vel.x * 0.08;
           const botY = poolWorldY - 0.02;
           const botZ = b.pos.z - b.vel.z * 0.08;
-          const midX = (topX + botX) * 0.5 - b.vel.x * 0.05;
-          const midY = (topY + botY) * 0.5;
-          const midZ = (topZ + botZ) * 0.5 - b.vel.z * 0.05;
-
-          for (let s = 0; s <= TENDRIL_SEGS; s++) {
-            const frac = s / TENDRIL_SEGS;
-            const inv = 1 - frac;
-            // Quadratic Bezier centerline
-            const cx = inv * inv * topX + 2 * inv * frac * midX + frac * frac * botX;
-            const cy = inv * inv * topY + 2 * inv * frac * midY + frac * frac * botY;
-            const cz = inv * inv * topZ + 2 * inv * frac * midZ + frac * frac * botZ;
-            // Hourglass necking in the middle as it stretches
-            const neck = 0.28 + 0.72 * Math.pow(Math.abs(frac - 0.5) * 2, 1.5);
-            const rad = baseTendrilR * neck * (1 - stretch * 0.65);
-            for (let r = 0; r <= TENDRIL_RAD; r++) {
-              const a = (r / TENDRIL_RAD) * Math.PI * 2;
-              const vi = (s * (TENDRIL_RAD + 1) + r) * 3;
-              tm.pos[vi] = cx + Math.cos(a) * rad;
-              tm.pos[vi + 1] = cy;
-              tm.pos[vi + 2] = cz + Math.sin(a) * rad;
-            }
-          }
-          (tm.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-          tm.geo.computeVertexNormals();
+          writeBridgeMesh(
+            tendrilMeshes[tIdx++],
+            topX,
+            topY,
+            topZ,
+            (topX + botX) * 0.5 - b.vel.x * 0.05,
+            (topY + botY) * 0.5,
+            (topZ + botZ) * 0.5 - b.vel.z * 0.05,
+            botX,
+            botY,
+            botZ,
+            stretch,
+            Math.min(1.1, b.coating * 1.25)
+          );
         }
       }
       for (let k = tIdx; k < MAX_TENDRILS; k++) {
         tendrilMeshes[k].mesh.visible = false;
       }
+
+      // 5c) Update airborne slip / runoff sauce droplets falling back into the pan
+      for (let di = 0; di < MAX_RUNOFF; di++) {
+        const drop = runoffDrops[di];
+        if (!drop.active) {
+          dummy.scale.set(0, 0, 0);
+          dummy.updateMatrix();
+          runoffInst.setMatrixAt(di, dummy.matrix);
+          continue;
+        }
+        drop.vel.y += gravity * dt;
+        drop.pos.addScaledVector(drop.vel, dt);
+        tmpLocal.copy(drop.pos).sub(panPos).applyQuaternion(tmpInvQuat);
+        const r = Math.hypot(tmpLocal.x, tmpLocal.z);
+        const hitY = Math.max(panFloorYAt(Math.min(r, R_RIM)), currentPoolLevel);
+        if (tmpLocal.y <= hitY || drop.pos.y < -0.5) {
+          drop.active = false;
+          if (r < POOL_R) {
+            stampPoolRipple(tmpLocal.x, tmpLocal.z, -0.32 * drop.scale);
+          }
+          dummy.scale.set(0, 0, 0);
+        } else {
+          dummy.position.copy(drop.pos);
+          dummy.quaternion.identity();
+          dummy.scale.set(drop.scale * 0.78, drop.scale * 1.42, drop.scale * 0.78);
+        }
+        dummy.updateMatrix();
+        runoffInst.setMatrixAt(di, dummy.matrix);
+      }
+      runoffInst.instanceMatrix.needsUpdate = true;
 
       // --- 6. SOLID MODIFIER BITS (CONTAINED INSIDE PAN) ---
       if (solidCount > 0) {
@@ -1356,7 +1651,9 @@ export const PanTossVisualizer: React.FC<Props> = ({
       if (hudFrame % 10 === 0) {
         setHud({
           tosses: ctrl.tossCount,
-          avgCoat: Math.round((coatSum / Math.max(1, bodies.length)) * 100),
+          avgCoat: Math.round(avgCoatFrac * 100),
+          heldG: Math.round((avgCoatFrac / Math.max(0.15, maxCling)) * sim.tossBreakdown.totalG * 10) / 10,
+          slipCount: totalSlipDrops,
           regime: regimeLabel,
           phase: phaseLabel,
         });
@@ -1392,6 +1689,9 @@ export const PanTossVisualizer: React.FC<Props> = ({
       sheetGeo.dispose();
       sauceMat.dispose();
       for (const tm of tendrilMeshes) tm.geo.dispose();
+      clingBeadGeo.dispose();
+      clingBeadMat.dispose();
+      runoffGeo.dispose();
       solidGeo.dispose();
       solidMat.dispose();
       steamGeo.dispose();
@@ -1529,13 +1829,18 @@ export const PanTossVisualizer: React.FC<Props> = ({
           </div>
           <div className="w-px h-6 bg-white/10" />
           <div>
-            <span className="text-[#a6998a] block text-[10px]">ENVELOPED</span>
+            <span className="text-[#a6998a] block text-[10px]">CLING COAT</span>
             <span className="text-[#e8b84b] font-semibold">{hud.avgCoat}%</span>
           </div>
           <div className="w-px h-6 bg-white/10" />
           <div>
-            <span className="text-[#a6998a] block text-[10px]">TARGET CLING</span>
-            <span className="text-[#5e9e56] font-semibold">{sim.tossBreakdown.totalG} g/100g</span>
+            <span className="text-[#a6998a] block text-[10px]">SAUCE HELD</span>
+            <span className="text-[#5e9e56] font-semibold">{hud.heldG} / {sim.tossBreakdown.totalG} g</span>
+          </div>
+          <div className="w-px h-6 bg-white/10" />
+          <div>
+            <span className="text-[#a6998a] block text-[10px]">SLIP DRIPS</span>
+            <span className="text-[#a6998a] font-semibold">{hud.slipCount}</span>
           </div>
         </div>
 

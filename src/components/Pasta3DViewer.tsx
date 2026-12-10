@@ -130,9 +130,9 @@ export const Pasta3DViewer: React.FC<Props> = ({ pasta, sauce, sim, simTimeS }) 
         const localThickness = Math.min(1, coatingFrac * (0.22 * filmNorm + 0.88 * c * (sim.creviceFillPct / 100)));
         tmpCol.copy(heatmapColor(localThickness));
       } else {
-        // Realistic semolina + glossy sauce pooling in crevices
-        const poolBlend = Math.min(1, effectiveCoat * (0.45 + 0.95 * c));
-        const deepPool = Math.max(0, c - 0.55) * coatingFrac * 0.7;
+        // Realistic semolina + rich glossy sauce clinging & pooling in crevices
+        const poolBlend = Math.min(1, effectiveCoat * (0.62 + 1.15 * c));
+        const deepPool = Math.max(0, c - 0.42) * coatingFrac * 0.78;
         tmpCol.copy(semolinaBase).lerp(sauceCol, poolBlend).lerp(sauceDark, deepPool);
       }
       colors[i * 3] = tmpCol.r;
@@ -143,16 +143,59 @@ export const Pasta3DViewer: React.FC<Props> = ({ pasta, sauce, sim, simTimeS }) 
 
     const mat = new THREE.MeshPhysicalMaterial({
       vertexColors: true,
-      roughness: heatmap ? 0.45 : Math.max(0.14, (sauce.bronzeDie ? 0.68 : 0.34) - coatingFrac * 0.36),
+      roughness: heatmap ? 0.45 : Math.max(0.1, (sauce.bronzeDie ? 0.76 : 0.38) - coatingFrac * 0.56),
       metalness: 0.02,
-      clearcoat: heatmap ? 0.1 : coatingFrac * (0.45 + 0.45 * sauce.emulsionCohesion),
-      clearcoatRoughness: 0.18,
+      clearcoat: heatmap ? 0.1 : coatingFrac * (0.65 + 0.35 * sauce.emulsionCohesion),
+      clearcoatRoughness: 0.12,
       side: THREE.DoubleSide,
       wireframe,
     });
 
     const pastaMesh = new THREE.Mesh(geo, mat);
     rootGroup.add(pastaMesh);
+
+    // 3D glossy clinging sauce meniscus beads nestled inside ridges & crevices
+    if (!heatmap && coatingFrac > 0.12) {
+      const beadRng = mulberry32(pasta.id.length * 1337 + 19);
+      const beadCount = Math.round((28 + 82 * (sim.creviceFillPct / 100)) * coatingFrac);
+      const beadGeo = new THREE.SphereGeometry(0.055, 10, 8);
+      const beadMat = new THREE.MeshPhysicalMaterial({
+        color: sauceCol,
+        roughness: 0.1,
+        metalness: 0.0,
+        clearcoat: 0.92,
+        clearcoatRoughness: 0.08,
+        transparent: true,
+        opacity: 0.94,
+      });
+      const beadInst = new THREE.InstancedMesh(beadGeo, beadMat, beadCount);
+      const bDummy = new THREE.Object3D();
+      const bPos = new THREE.Vector3();
+      const bNorm = new THREE.Vector3();
+      const bUp = new THREE.Vector3(0, 1, 0);
+      const bQuat = new THREE.Quaternion();
+      let bPlaced = 0;
+      let bAttempts = 0;
+      while (bPlaced < beadCount && bAttempts < beadCount * 14) {
+        bAttempts++;
+        const idx = Math.floor(beadRng() * vertCount);
+        const c = crevAttr ? crevAttr.getX(idx) : 0.25;
+        if (beadRng() > c * 0.95 + 0.18) continue;
+        bPos.fromBufferAttribute(posAttr, idx);
+        bNorm.fromBufferAttribute(normAttr, idx).normalize();
+        const thick = (0.45 + filmNorm * 0.85) * (0.65 + beadRng() * 0.7);
+        bDummy.position.copy(bPos).addScaledVector(bNorm, 0.012 * thick);
+        bQuat.setFromUnitVectors(bUp, bNorm);
+        bDummy.quaternion.copy(bQuat);
+        bDummy.scale.set(thick * (1.1 + c * 0.7), thick * 0.42, thick * (1.1 + c * 0.7));
+        bDummy.updateMatrix();
+        beadInst.setMatrixAt(bPlaced, bDummy.matrix);
+        bPlaced++;
+      }
+      beadInst.count = bPlaced;
+      beadInst.instanceMatrix.needsUpdate = true;
+      rootGroup.add(beadInst);
+    }
 
     // Scatter 3D particulate inclusions (guanciale, parsley, pepper, etc.) on the pasta surface
     const rng = mulberry32(pasta.id.length * 997 + 42);

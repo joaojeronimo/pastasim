@@ -25,7 +25,7 @@ type VizMode = '3d' | 'drip' | 'toss';
 
 export function App() {
   const [selectedPastaId, setSelectedPastaId] = useState<PastaShape['id']>('rigatoni');
-  const [sauce, setSauce] = useState<SauceState>(SAUCE_PRESETS[0]); // Carbonara default
+  const [sauce, setSauce] = useState<SauceState>(SAUCE_PRESETS[1]); // Pomodoro / Marinara default for high-contrast cling visibility
   const [vizMode, setVizMode] = useState<VizMode>('toss');
   const [tossIntensity, setTossIntensity] = useState(0.72);
   const [simTimeS, setSimTimeS] = useState(32);

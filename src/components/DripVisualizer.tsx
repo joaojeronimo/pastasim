@@ -32,9 +32,20 @@ interface PourBit {
   state: 'stream' | 'stuck' | 'plate';
 }
 
+interface SurfaceClingBead {
+  pos: THREE.Vector3;
+  quat: THREE.Quaternion;
+  heightNorm: number;
+  crevice: number;
+  pinned: boolean;
+  slideOffset: number;
+  baseScale: number;
+}
+
 /**
- * Top-down gravity-flow sauce-coating shader for the 3D drip lab:
- * Sauce lands on top of the 3D pasta, creeps downward, and pools deeply in crevices first.
+ * Top-down gravity-flow & crevice-pinning sauce-coating shader for the 3D drip lab:
+ * Sauce lands on top of the 3D pasta, creeps downward, pools deeply in crevices, and
+ * retains a thick glossy coat (high cling) or thins out via drainage (slippery).
  */
 function createDripPastaMaterial(
   semolina: THREE.Color,
@@ -46,18 +57,22 @@ function createDripPastaMaterial(
 ) {
   const uniforms = {
     uFlow: { value: 0.0 },
+    uDrain: { value: 0.0 },
     uSauceColor: { value: sauceCol.clone() },
-    uSauceDeep: { value: sauceCol.clone().multiplyScalar(0.48) },
+    uSauceDeep: { value: sauceCol.clone().multiplyScalar(0.44) },
     uSemolina: { value: semolina.clone() },
     uVisc: { value: viscNorm },
     uMinY: { value: minY },
     uMaxY: { value: maxY },
   };
 
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: bronzeDie ? 0.76 : 0.4,
-    metalness: 0.02,
+    roughness: bronzeDie ? 0.85 : 0.42,
+    metalness: 0.01,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.11,
+    reflectivity: 0.58,
     side: THREE.DoubleSide,
   });
 
@@ -70,6 +85,7 @@ function createDripPastaMaterial(
         `#include <common>
         attribute float crevice;
         uniform float uFlow;
+        uniform float uDrain;
         uniform float uVisc;
         uniform float uMinY;
         uniform float uMaxY;
@@ -84,9 +100,10 @@ function createDripPastaMaterial(
         vLocalPos = position;
         vHeightNorm = clamp((position.y - uMinY) / max(0.001, uMaxY - uMinY), 0.0, 1.0);
         float dripLobe = sin(position.x * 9.0 + position.z * 7.0) * 0.14;
-        float front = 1.0 - uFlow * 1.28 + dripLobe;
-        float covered = smoothstep(front - 0.18, front + 0.12, vHeightNorm + crevice * 0.32);
-        float swell = covered * (0.008 + uVisc * 0.022) * (0.45 + crevice * 0.55);
+        float front = 1.04 - uFlow * 1.32 + dripLobe;
+        float covered = smoothstep(front - 0.18, front + 0.10, vHeightNorm + crevice * 0.36);
+        float retained = max(0.25, 1.0 - uDrain * (1.0 - crevice * 0.85) * 0.65);
+        float swell = covered * retained * (0.014 + uVisc * 0.032) * (0.48 + crevice * 0.52);
         transformed += objectNormal * swell;`
       );
 
@@ -95,6 +112,7 @@ function createDripPastaMaterial(
         '#include <common>',
         `#include <common>
         uniform float uFlow;
+        uniform float uDrain;
         uniform vec3 uSauceColor;
         uniform vec3 uSauceDeep;
         uniform vec3 uSemolina;
@@ -104,27 +122,29 @@ function createDripPastaMaterial(
         varying float vHeightNorm;
         float dripMaskFn() {
           float finger = sin(vLocalPos.x * 11.0 + vLocalPos.z * 8.5) * 0.14 + cos(vLocalPos.z * 14.0 - vLocalPos.x * 6.0) * 0.08;
-          float flowFront = 1.08 - uFlow * 1.38 + finger * (0.65 + uVisc * 0.55);
-          float topReach = smoothstep(flowFront - 0.16, flowFront + 0.12, vHeightNorm + vCrevice * 0.36);
-          float centerFocus = 1.0 - smoothstep(0.45, 1.45, length(vLocalPos.xz)) * (1.0 - uFlow) * 0.5;
-          return clamp(topReach * centerFocus, 0.0, 1.0);
+          float flowFront = 1.06 - uFlow * 1.42 + finger * (0.55 + uVisc * 0.45);
+          float topReach = smoothstep(flowFront - 0.16, flowFront + 0.10, vHeightNorm + vCrevice * 0.42);
+          float centerFocus = 1.0 - smoothstep(0.55, 1.55, length(vLocalPos.xz)) * (1.0 - uFlow) * 0.45;
+          // Slippery/thin sauces drain off exposed non-crevice areas after pour; crevices stay locked!
+          float drainLoss = uDrain * (1.0 - vCrevice * 0.9) * (0.55 + 0.45 * vHeightNorm);
+          return clamp(topReach * centerFocus * (1.0 - drainLoss * 0.72), 0.0, 1.0);
         }`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         float dMask = dripMaskFn();
-        float grain = sin(vLocalPos.x * 74.0) * cos(vLocalPos.y * 74.0) * sin(vLocalPos.z * 68.0) * 0.03;
+        float grain = sin(vLocalPos.x * 74.0) * cos(vLocalPos.y * 74.0) * sin(vLocalPos.z * 68.0) * 0.034;
         vec3 pastaCol = uSemolina * (1.0 + grain);
-        float deepPool = smoothstep(0.42, 0.92, vCrevice) * dMask * (0.45 + uVisc * 0.38);
+        float deepPool = smoothstep(0.32, 0.88, vCrevice) * dMask * (0.50 + uVisc * 0.36);
         vec3 sauceCol = mix(uSauceColor, uSauceDeep, deepPool);
-        diffuseColor.rgb = mix(pastaCol, sauceCol, dMask * (0.72 + uVisc * 0.26));`
+        diffuseColor.rgb = mix(pastaCol, sauceCol, dMask * (0.88 + uVisc * 0.11));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         float dMaskR = dripMaskFn();
-        roughnessFactor = mix(roughnessFactor, 0.13 + (1.0 - uVisc) * 0.08, dMaskR * 0.92);`
+        roughnessFactor = mix(roughnessFactor, 0.08 + (1.0 - uVisc) * 0.07, dMaskR * 0.96);`
       );
   };
 
@@ -365,20 +385,82 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
     impactMesh.position.set(0, pastaTopWorldY - 0.03, 0);
     scene.add(impactMesh);
 
-    // --- 5. HANGING VISCOUS TEARDROPS DRIPPING OFF PASTA UNDERSIDE ---
+    const trapEfficiency = Math.min(
+      0.95,
+      Math.max(
+        0.14,
+        (pasta.creviceIndex * 0.44 + pasta.cavityVolume * 0.32 + (sauce.bronzeDie ? 0.18 : 0.02)) *
+          (0.38 + 0.62 * viscNorm) *
+          (0.65 + 0.35 * sauce.emulsionCohesion)
+      )
+    );
+
+    // --- 4b. 3D CLINGING SAUCE BEADS & RIDGE POOLS ON ACTUAL PASTA VERTICES ---
+    const posAttrP = pastaGeo.attributes.position as THREE.BufferAttribute;
+    const normAttrP = pastaGeo.attributes.normal as THREE.BufferAttribute;
+    const crevAttrP = pastaGeo.attributes.crevice as THREE.BufferAttribute | undefined;
+    const pVertCount = posAttrP.count;
+    const SURFACE_BEAD_COUNT = 76;
+    const surfaceBeads: SurfaceClingBead[] = [];
+    const undersideAnchors: THREE.Vector3[] = [];
+    {
+      const upV = new THREE.Vector3(0, 1, 0);
+      const vP = new THREE.Vector3();
+      const vN = new THREE.Vector3();
+      const ySpan = Math.max(0.01, pastaMaxY - pastaMinY);
+      let tries = 0;
+      while (surfaceBeads.length < SURFACE_BEAD_COUNT && tries < 2400) {
+        tries++;
+        const idx = (tries * 6971 + 43) % pVertCount;
+        const c = crevAttrP ? crevAttrP.getX(idx) : 0.3;
+        if (Math.random() > c * 0.85 + 0.25) continue;
+        vP.fromBufferAttribute(posAttrP, idx);
+        vN.fromBufferAttribute(normAttrP, idx).normalize();
+        const hNorm = Math.max(0, Math.min(1, (vP.y - pastaMinY) / ySpan));
+        const worldP = vP.clone().addScaledVector(vN, 0.016);
+        worldP.y += pastaCenterY;
+        const pinned = c > 0.38 || Math.random() < trapEfficiency * 0.92;
+        surfaceBeads.push({
+          pos: worldP,
+          quat: new THREE.Quaternion().setFromUnitVectors(upV, vN),
+          heightNorm: hNorm,
+          crevice: c,
+          pinned,
+          slideOffset: 0,
+          baseScale: 0.72 + Math.random() * 0.62,
+        });
+      }
+      // Collect real underside vertices for authentic hanging teardrops
+      for (let i = 0; i < pVertCount && undersideAnchors.length < 40; i += Math.max(1, Math.floor(pVertCount / 180))) {
+        vP.fromBufferAttribute(posAttrP, i);
+        vN.fromBufferAttribute(normAttrP, i).normalize();
+        if (vN.y < -0.25 && vP.y < pastaMinY + ySpan * 0.32) {
+          undersideAnchors.push(new THREE.Vector3(vP.x, vP.y + pastaCenterY, vP.z));
+        }
+      }
+    }
+
+    const surfaceBeadGeo = new THREE.SphereGeometry(0.062, 10, 8);
+    const surfaceBeadInst = new THREE.InstancedMesh(surfaceBeadGeo, sauceLiquidMat, Math.max(1, surfaceBeads.length));
+    scene.add(surfaceBeadInst);
+
+    // --- 5. HANGING VISCOUS TEARDROPS DRIPPING OFF ACTUAL PASTA UNDERSIDE ---
     const tearGeo = createTeardropGeometry();
-    const dripCount = 10;
+    const dripCount = Math.max(3, Math.round(11 * (1.12 - trapEfficiency * 0.78)));
     const drips: HangingDrip[] = [];
     const halfW = (orientedBox.max.x - orientedBox.min.x) * 0.36;
     const halfD = (orientedBox.max.z - orientedBox.min.z) * 0.32;
     for (let i = 0; i < dripCount; i++) {
       const a = (i / dripCount) * Math.PI * 2 + 0.3;
-      const rad = 0.25 + (i % 3) * 0.28;
-      const anchor = new THREE.Vector3(
-        Math.cos(a) * halfW * rad,
-        pastaBotWorldY + 0.08 + (i % 2) * 0.06,
-        Math.sin(a) * halfD * rad
-      );
+      const rad = 0.25 + (i % 3) * 0.25;
+      const anchor =
+        undersideAnchors.length > 0
+          ? undersideAnchors[Math.floor((i / dripCount) * undersideAnchors.length)].clone()
+          : new THREE.Vector3(
+              Math.cos(a) * halfW * rad,
+              pastaBotWorldY + 0.06,
+              Math.sin(a) * halfD * rad
+            );
       const mesh = new THREE.Mesh(tearGeo, sauceLiquidMat);
       mesh.visible = false;
       scene.add(mesh);
@@ -386,10 +468,10 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
         mesh,
         anchor,
         phase: 'growing',
-        growProgress: -(i * 0.14),
+        growProgress: -(i * 0.18),
         pos: anchor.clone(),
         vy: 0,
-        size: 0.75 + Math.random() * 0.45,
+        size: 0.72 + Math.random() * 0.42,
       });
     }
 
@@ -439,16 +521,13 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
     const dummy = new THREE.Object3D();
     const clock = new THREE.Clock();
     let flowProgress = 0;
+    let drainProgress = 0;
+    let pourRemaining = 1.0; // Finite ladle dose so user sees real cling vs runoff!
+    let excessRunoffPool = 1.0 - trapEfficiency * 0.82;
     let runoffDrops = 0;
     let puddleRadius = 0.05;
     let hudFrame = 0;
     let animId = 0;
-
-    const trapEfficiency = Math.min(
-      0.94,
-      (pasta.creviceIndex * 0.48 + pasta.cavityVolume * 0.36 + (sauce.bronzeDie ? 0.14 : 0)) *
-        (0.45 + 0.55 * viscNorm)
-    );
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
@@ -459,12 +538,16 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
       if (ctrlRef.current.resetRequested) {
         ctrlRef.current.resetRequested = false;
         flowProgress = 0;
+        drainProgress = 0;
+        pourRemaining = 1.0;
+        excessRunoffPool = 1.0 - trapEfficiency * 0.82;
         runoffDrops = 0;
         puddleRadius = 0.05;
         puddleMesh.visible = false;
+        for (const sb of surfaceBeads) sb.slideOffset = 0;
         for (let i = 0; i < drips.length; i++) {
           drips[i].phase = 'growing';
-          drips[i].growProgress = -(i * 0.14);
+          drips[i].growProgress = -(i * 0.18);
           drips[i].mesh.visible = false;
         }
         resetBits();
@@ -472,26 +555,44 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
 
       const burstBoost = ctrlRef.current.burstTimer > 0 ? 1.85 : 1.0;
       if (ctrlRef.current.burstTimer > 0) {
+        // Refill ladle dose on + Ladle Pour click
+        pourRemaining = Math.min(1.0, pourRemaining + rawDt * 0.65);
+        excessRunoffPool = Math.min(1.0, excessRunoffPool + rawDt * 0.35 * (1.05 - trapEfficiency * 0.75));
+        drainProgress = Math.max(0, drainProgress - rawDt * 0.45);
         ctrlRef.current.burstTimer = Math.max(0, ctrlRef.current.burstTimer - rawDt);
       }
 
-      // Ladle gentle pouring tilt
-      const targetTilt = ctrlRef.current.running ? (ctrlRef.current.burstTimer > 0 ? 0.62 : 0.44) : 0.12;
-      ladleGroup.rotation.z += (targetTilt - ladleGroup.rotation.z) * Math.min(1, rawDt * 5);
+      const isPouring = ctrlRef.current.running && pourRemaining > 0.01;
+      if (dt > 0 && pourRemaining > 0) {
+        pourRemaining = Math.max(0, pourRemaining - dt * (0.22 - viscNorm * 0.05));
+      }
 
-      // Advance sauce flow enveloping the 3D pasta
+      // Ladle tilts to pour, then rests upright so user can inspect the clinging coat
+      const targetTilt = isPouring ? (ctrlRef.current.burstTimer > 0 ? 0.62 : 0.46) : 0.06;
+      ladleGroup.rotation.z += (targetTilt - ladleGroup.rotation.z) * Math.min(1, rawDt * 4.5);
+
+      // Advance sauce flow enveloping the 3D pasta, then post-pour drainage for slippery combos
       if (dt > 0) {
-        const flowRate = (0.14 - viscNorm * 0.065) * burstBoost;
-        flowProgress = Math.min(1, flowProgress + flowRate * dt);
+        if (isPouring) {
+          const flowRate = (0.26 - viscNorm * 0.08) * burstBoost;
+          flowProgress = Math.min(1, flowProgress + flowRate * dt);
+        } else if (flowProgress > 0.5) {
+          // Only slippery/low-trap combos experience noticeable post-pour drainage!
+          const maxDrain = Math.max(0.03, (1 - trapEfficiency) * 0.92);
+          const drainSpeed = (0.24 - viscNorm * 0.14) * (1 - trapEfficiency * 0.65);
+          drainProgress = Math.min(maxDrain, drainProgress + drainSpeed * dt);
+        }
       }
       pastaUniforms.uFlow.value = flowProgress;
+      pastaUniforms.uDrain.value = drainProgress;
 
       // Update 3D continuous tapering viscous sauce stream
       const spoutX = ladleGroup.position.x - 0.36;
       const spoutY = ladleGroup.position.y - 0.22;
       const targetY = pastaTopWorldY - 0.06;
-      const streamTopR = (0.045 + viscNorm * 0.055) * (burstBoost > 1 ? 1.32 : 1.0);
-      streamMesh.visible = ctrlRef.current.running || flowProgress > 0.02;
+      const pourEnv = Math.min(1, pourRemaining * 4.5);
+      const streamTopR = (0.048 + viscNorm * 0.058) * pourEnv * (burstBoost > 1 ? 1.28 : 1.0);
+      streamMesh.visible = pourEnv > 0.04;
       if (streamMesh.visible) {
         const coilAmp = viscNorm * 0.048; // viscous liquid rope-coiling sway near impact!
         for (let s = 0; s <= STREAM_SEGS; s++) {
@@ -500,7 +601,7 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
           // Gravity acceleration thins stream naturally; thin sauces show Rayleigh-Plateau beading
           const gravityThin = 1 / Math.sqrt(1 + frac * (2.6 - viscNorm * 1.4));
           const bead = (1 - viscNorm) * 0.24 * Math.sin(frac * 24 - t * 14) * frac;
-          const rad = Math.max(0.012, streamTopR * (gravityThin + bead));
+          const rad = Math.max(0.008, streamTopR * (gravityThin + bead));
           const cx = spoutX * (1 - frac) + Math.sin(t * 5.2 - frac * 6.0) * coilAmp * frac * frac;
           const cz = Math.cos(t * 4.7 - frac * 6.0) * coilAmp * frac * frac;
           for (let r = 0; r <= STREAM_RAD; r++) {
@@ -515,19 +616,67 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
         streamGeo.computeVertexNormals();
       }
 
-      // Impact bulge pulses gently
-      const impactScale = (0.7 + flowProgress * 0.65) * (burstBoost > 1 ? 1.25 : 1.0);
-      impactMesh.scale.set(1.4 * impactScale, 0.32 * impactScale, 1.4 * impactScale);
-      impactMesh.visible = flowProgress > 0.03;
+      // Impact meniscus cap pulses while pouring, then settles into a clinging dome on top
+      const impactScale = (0.55 + flowProgress * 0.55) * (0.45 + 0.55 * pourEnv + trapEfficiency * 0.35);
+      impactMesh.scale.set(1.35 * impactScale, 0.3 * impactScale, 1.35 * impactScale);
+      impactMesh.visible = flowProgress > 0.04;
 
-      // Update hanging viscous teardrops dripping off underside of pasta
-      const dripSpeed = (0.52 - viscNorm * 0.34) * (1.25 - trapEfficiency * 0.65) * burstBoost;
+      // Update 3D clinging sauce beads & ridge pools directly on the pasta vertices!
+      for (let i = 0; i < surfaceBeads.length; i++) {
+        const sb = surfaceBeads[i];
+        const reach = (flowProgress * 1.32 + sb.crevice * 0.28) - (1.0 - sb.heightNorm);
+        if (reach <= 0.02) {
+          dummy.scale.set(0, 0, 0);
+          dummy.updateMatrix();
+          surfaceBeadInst.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+        if (!sb.pinned && dt > 0) {
+          // Un-pinned beads on smooth/slippery surfaces slowly slide downward and drain off
+          const slideSpd = (0.14 - viscNorm * 0.09) * (1.15 - trapEfficiency * 0.75);
+          sb.slideOffset = Math.min(0.45, sb.slideOffset + slideSpd * dt);
+        }
+        const grow = Math.min(1, reach * 2.4);
+        const fadeSlide = sb.pinned ? 1.0 : Math.max(0, 1.0 - sb.slideOffset / 0.42);
+        const sc = sb.baseScale * grow * fadeSlide * (0.58 + viscNorm * 0.65);
+        if (sc <= 0.04) {
+          dummy.scale.set(0, 0, 0);
+        } else {
+          dummy.position.set(sb.pos.x, sb.pos.y - sb.slideOffset, sb.pos.z);
+          dummy.quaternion.copy(sb.quat);
+          // Pinned beads pool thickly inside ridges/grooves; sliding beads elongate vertically
+          dummy.scale.set(
+            sc * (1.15 + sb.crevice * 0.55),
+            sc * (sb.pinned ? 0.42 + viscNorm * 0.26 : 0.78),
+            sc * (1.15 + sb.crevice * 0.55)
+          );
+        }
+        dummy.updateMatrix();
+        surfaceBeadInst.setMatrixAt(i, dummy.matrix);
+      }
+      surfaceBeadInst.instanceMatrix.needsUpdate = true;
+
+      // Update hanging viscous teardrops dripping off underside ONLY while un-clung excess exists!
+      const dripSpeed = (0.48 - viscNorm * 0.30) * (1.28 - trapEfficiency * 0.82) * burstBoost;
       for (const d of drips) {
-        if (flowProgress < 0.28) {
+        if (flowProgress < 0.36) {
           d.mesh.visible = false;
           continue;
         }
         if (d.phase === 'growing') {
+          if (!isPouring && excessRunoffPool <= 0.02) {
+            // High-cling sauces hold a final clinging bead underneath without falling!
+            if (d.growProgress > 0.15 && trapEfficiency > 0.45) {
+              d.mesh.visible = true;
+              const g = Math.min(0.65, d.growProgress);
+              d.pos.set(d.anchor.x, d.anchor.y - g * 0.05, d.anchor.z);
+              d.mesh.position.copy(d.pos);
+              d.mesh.scale.set(0.55 * d.size, 0.72 * d.size, 0.55 * d.size);
+            } else {
+              d.mesh.visible = false;
+            }
+            continue;
+          }
           d.growProgress += dripSpeed * dt;
           if (d.growProgress <= 0) {
             d.mesh.visible = false;
@@ -535,14 +684,15 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
           }
           d.mesh.visible = true;
           const g = Math.min(1, d.growProgress);
-          const stretchY = 0.6 + g * (1.1 + viscNorm * 1.15);
+          const stretchY = 0.6 + g * (1.05 + viscNorm * 1.1);
           const bulgeXZ = (0.35 + g * 0.65) * d.size;
-          d.pos.set(d.anchor.x, d.anchor.y - g * (0.08 + viscNorm * 0.09), d.anchor.z);
+          d.pos.set(d.anchor.x, d.anchor.y - g * (0.07 + viscNorm * 0.08), d.anchor.z);
           d.mesh.position.copy(d.pos);
           d.mesh.scale.set(bulgeXZ, stretchY * d.size, bulgeXZ);
           if (d.growProgress >= 1) {
             d.phase = 'falling';
             d.vy = -(0.4 + (1 - viscNorm) * 0.8);
+            excessRunoffPool = Math.max(0, excessRunoffPool - (0.09 + trapEfficiency * 0.16));
           }
         } else {
           d.vy -= (6.2 - viscNorm * 1.8) * dt;
@@ -551,10 +701,10 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
           d.mesh.scale.set(d.size * 0.78, d.size * 1.45, d.size * 0.78);
           if (d.pos.y <= plateY + 0.05) {
             runoffDrops += 1;
-            puddleRadius = Math.min(1.42, puddleRadius + (0.042 - trapEfficiency * 0.018));
+            puddleRadius = Math.min(1.42, puddleRadius + (0.048 - trapEfficiency * 0.026));
             puddleMesh.visible = true;
             d.phase = 'growing';
-            d.growProgress = -Math.random() * 0.45;
+            d.growProgress = -Math.random() * 0.55;
             d.mesh.visible = false;
           }
         }
@@ -655,6 +805,7 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
       sauceLiquidMat.dispose();
       streamGeo.dispose();
       impactGeo.dispose();
+      surfaceBeadGeo.dispose();
       tearGeo.dispose();
       puddleGeo.dispose();
       bitGeo.dispose();
