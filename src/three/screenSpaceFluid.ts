@@ -308,9 +308,9 @@ void main() {
 
     vec3 fluidCol = mix(liquidBody, envRefl, fresnel * 0.62) + vec3(1.0, 0.96, 0.90) * (spec + spec2);
 
-    // Depth occlusion against opaque 3D pasta and pan walls
+    // Strict depth occlusion against opaque 3D pasta and pan walls
     float depthDiff = sd - (wz - uDepthBias);
-    float occl = smoothstep(-0.04, 0.05, depthDiff);
+    float occl = smoothstep(-0.008, 0.025, depthDiff);
     float alpha = occl * smoothstep(0.03, 0.28, thickRaw) * smoothstep(0.04, 0.45, cov);
     color = mix(scene, fluidCol, clamp(alpha, 0.0, 1.0));
     if (any(isnan(color)) || any(isinf(color))) color = scene;
@@ -532,7 +532,7 @@ export class ScreenSpaceFluidRenderer {
         uThickScale: { value: 0.32 },
         uKeyDirView: { value: new THREE.Vector3(0.3, 0.8, 0.4).normalize() },
         uFillDirView: { value: new THREE.Vector3(-0.6, 0.4, -0.5).normalize() },
-        uDepthBias: { value: this.particleRadius * 0.15 },
+        uDepthBias: { value: this.particleRadius * 0.04 },
       },
     });
     this.compScene = new THREE.Scene();

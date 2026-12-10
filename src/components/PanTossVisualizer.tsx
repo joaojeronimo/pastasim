@@ -472,15 +472,15 @@ export const PanTossVisualizer: React.FC<Props> = ({
     scene.add(panGroup);
 
     const lathePts: THREE.Vector2[] = [];
-    lathePts.push(new THREE.Vector2(0.01, -0.09));
-    lathePts.push(new THREE.Vector2(R_FLAT, -0.09));
+    lathePts.push(new THREE.Vector2(0.01, -0.13));
+    lathePts.push(new THREE.Vector2(R_FLAT, -0.13));
     for (let i = 1; i <= 14; i++) {
       const t = i / 14;
-      const r = R_FLAT + (R_RIM - R_FLAT) * t + 0.065;
-      const y = LIP_HEIGHT * t * t - 0.05;
+      const r = R_FLAT + (R_RIM - R_FLAT) * t + 0.08;
+      const y = LIP_HEIGHT * t * t - 0.08;
       lathePts.push(new THREE.Vector2(r, y));
     }
-    lathePts.push(new THREE.Vector2(R_RIM + 0.045, LIP_HEIGHT + 0.025));
+    lathePts.push(new THREE.Vector2(R_RIM + 0.05, LIP_HEIGHT + 0.025));
     lathePts.push(new THREE.Vector2(R_RIM - 0.02, LIP_HEIGHT + 0.025));
     for (let i = 13; i >= 0; i--) {
       const t = i / 14;
@@ -498,6 +498,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
       bumpMap: brushedTex,
       bumpScale: 0.004,
       metalness: 0.88,
+      side: THREE.DoubleSide,
     });
     const panMesh = new THREE.Mesh(panGeo, panMat);
     panMesh.receiveShadow = true;
@@ -634,12 +635,13 @@ export const PanTossVisualizer: React.FC<Props> = ({
       viscosityNorm: viscNorm,
       bowl: panBowl,
       surfaceSamples,
+      visualRadius: 0.17,
     });
     const fluidRenderer = new ScreenSpaceFluidRenderer({
       renderer,
       maxParticles: FLUID_PARTICLES,
-      particleRadius: 0.145,
-      footprintScale: 2.05,
+      particleRadius: 0.125,
+      footprintScale: 1.92,
       resolutionScale: 0.65,
       sauceColor,
       viscosityNorm: viscNorm,
@@ -946,9 +948,15 @@ export const PanTossVisualizer: React.FC<Props> = ({
         // Transform into pan-local coordinates for exact containment
         tmpLocal.copy(b.pos).sub(panPos).applyQuaternion(tmpInvQuat);
         const r = Math.hypot(tmpLocal.x, tmpLocal.z);
-        const maxR = R_RIM - b.radius * 0.78;
+        const maxR = Math.max(
+          0.3,
+          Math.min(
+            R_RIM - b.radius * 0.96,
+            panBowl.maxRadiusAtY(Math.max(0, tmpLocal.y - b.radius * 0.45)) - b.radius * 0.88
+          )
+        );
 
-        // ALL-HEIGHT smooth curved sauté containment: nothing ever falls outside the pan!
+        // ALL-HEIGHT smooth curved sauté containment: nothing ever falls outside or pokes through the pan!
         if (r > maxR) {
           const invR = 1 / Math.max(1e-4, r);
           const nxLocal = tmpLocal.x * invR;
@@ -969,7 +977,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
         }
 
         const rClamped = Math.min(r, maxR);
-        const floorY = panFloorYAt(rClamped) + b.radius * 0.72;
+        const floorY = panFloorYAt(rClamped) + b.radius * 0.98 + 0.03;
         const wasInPan = b.inPan;
 
         if (tmpLocal.y <= floorY) {
@@ -1058,6 +1066,37 @@ export const PanTossVisualizer: React.FC<Props> = ({
               b.vel.z -= dvz;
             }
           }
+        }
+      }
+
+      // Re-clamp every pasta piece strictly inside the pan bowl AFTER pasta-to-pasta separation
+      // so stacked pieces can never push lower pieces through the pan floor or sloped walls!
+      for (let i = 0; i < bodies.length; i++) {
+        const b = bodies[i];
+        tmpLocal.copy(b.pos).sub(panPos).applyQuaternion(tmpInvQuat);
+        let r = Math.hypot(tmpLocal.x, tmpLocal.z);
+        const maxR = Math.max(
+          0.3,
+          Math.min(
+            R_RIM - b.radius * 0.96,
+            panBowl.maxRadiusAtY(Math.max(0, tmpLocal.y - b.radius * 0.45)) - b.radius * 0.88
+          )
+        );
+        let clamped = false;
+        if (r > maxR && r > 1e-4) {
+          const sc = maxR / r;
+          tmpLocal.x *= sc;
+          tmpLocal.z *= sc;
+          r = maxR;
+          clamped = true;
+        }
+        const floorY = panFloorYAt(r) + b.radius * 0.98 + 0.03;
+        if (tmpLocal.y < floorY) {
+          tmpLocal.y = floorY;
+          clamped = true;
+        }
+        if (clamped) {
+          b.pos.copy(tmpLocal).applyQuaternion(tmpQuat).add(panPos);
         }
       }
 

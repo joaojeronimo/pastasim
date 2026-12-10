@@ -54,6 +54,7 @@ export class PanFlipSauceSim {
   private tmpInvQ = new THREE.Quaternion();
 
   private bowl: PanBowlCollider;
+  private visualRadius: number;
 
   constructor(opts: {
     particleCount: number;
@@ -61,10 +62,12 @@ export class PanFlipSauceSim {
     viscosityNorm: number;
     bowl: PanBowlCollider;
     surfaceSamples: { pos: THREE.Vector3; crevice: number }[];
+    visualRadius?: number;
   }) {
     this.maxParticles = opts.particleCount;
     this.bowl = opts.bowl;
     this.surfaceSamples = opts.surfaceSamples;
+    this.visualRadius = opts.visualRadius ?? 0.16;
     // Viscosity controls FLIP/PIC blend: thin oils are energetic (0.93), thick ragu is cohesive/damped (0.38)
     const flipRatio = 0.93 - opts.viscosityNorm * 0.55;
 
@@ -164,6 +167,8 @@ export class PanFlipSauceSim {
     // Enforce curved pan bowl + two-way pasta cling/detach physics
     const damp = Math.max(0.92, 1.0 - (0.35 + viscosityNorm * 2.1) * dt);
     const maxSpeed = 6.2 - viscosityNorm * 1.8;
+    const floorMargin = Math.max(0.17, this.visualRadius * 1.15);
+    const wallMargin = Math.max(0.20, this.visualRadius * 1.25);
 
     for (let i = 0; i < n; i++) {
       const p = pts[i];
@@ -181,6 +186,16 @@ export class PanFlipSauceSim {
         p.x = this.tmpWorld.x;
         p.y = this.tmpWorld.y;
         p.z = this.tmpWorld.z;
+        // Never allow clung fluid spheres to poke below the pan floor or through the sloped walls
+        const crXZ = Math.hypot(p.x, p.z);
+        const cMaxR = Math.max(0.2, bowl.maxRadiusAtY(Math.max(0, p.y - floorMargin * 0.5)) - wallMargin);
+        if (crXZ > cMaxR && crXZ > 1e-4) {
+          const sc = cMaxR / crXZ;
+          p.x *= sc;
+          p.z *= sc;
+        }
+        const cFl = bowl.floorY(Math.min(crXZ, cMaxR)) + floorMargin * 0.92;
+        if (p.y < cFl) p.y = cFl;
         p.vx = host.vel.x;
         p.vy = host.vel.y;
         p.vz = host.vel.z;
@@ -228,9 +243,24 @@ export class PanFlipSauceSim {
         p.vz *= sc;
       }
 
-      // Curved sauté-pan bowl containment (zero spill outside pan)
-      const rXZ = Math.hypot(p.x, p.z);
-      const fl = bowl.floorY(rXZ) + 0.032;
+      // Curved sauté-pan bowl containment with full SSFR sphere clearance (zero poke-through)
+      let rXZ = Math.hypot(p.x, p.z);
+      const maxR = Math.max(0.2, bowl.maxRadiusAtY(Math.max(0, p.y - floorMargin * 0.5)) - wallMargin);
+      if (rXZ > maxR && rXZ > 1e-4) {
+        const nx = p.x / rXZ;
+        const nz = p.z / rXZ;
+        p.x = nx * maxR;
+        p.z = nz * maxR;
+        rXZ = maxR;
+        const vn = p.vx * nx + p.vz * nz;
+        if (vn > 0) {
+          // Flared wall deflects sloshing liquid slightly upward like a real sauté pan lip!
+          p.vx -= vn * 1.18 * nx;
+          p.vz -= vn * 1.18 * nz;
+          p.vy += vn * 0.34;
+        }
+      }
+      const fl = bowl.floorY(rXZ) + floorMargin;
       if (p.y < fl) {
         p.y = fl;
         if (p.vy < 0) p.vy *= -0.08;
@@ -240,20 +270,6 @@ export class PanFlipSauceSim {
       if (p.y > bowl.maxHeight) {
         p.y = bowl.maxHeight;
         if (p.vy > 0) p.vy *= -0.15;
-      }
-      const maxR = bowl.maxRadiusAtY(p.y) - 0.06;
-      if (rXZ > maxR && rXZ > 1e-4) {
-        const nx = p.x / rXZ;
-        const nz = p.z / rXZ;
-        p.x = nx * maxR;
-        p.z = nz * maxR;
-        const vn = p.vx * nx + p.vz * nz;
-        if (vn > 0) {
-          // Flared wall deflects sloshing liquid slightly upward like a real sauté pan lip!
-          p.vx -= vn * 1.18 * nx;
-          p.vz -= vn * 1.18 * nz;
-          p.vy += vn * 0.34;
-        }
       }
 
       // Two-way Pasta ↔ Fluid interaction & ridge clinging
