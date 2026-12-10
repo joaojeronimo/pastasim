@@ -70,11 +70,11 @@ function createDripPastaMaterial(
 
   const mat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: bronzeDie ? 0.85 : 0.42,
+    roughness: bronzeDie ? 0.84 : 0.46,
     metalness: 0.01,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.11,
-    reflectivity: 0.58,
+    clearcoat: 0.18,
+    clearcoatRoughness: 0.32,
+    reflectivity: 0.38,
     side: THREE.DoubleSide,
   });
 
@@ -140,7 +140,7 @@ function createDripPastaMaterial(
         vec3 pastaCol = uSemolina * (1.0 + grain);
         float deepPool = smoothstep(0.32, 0.88, vCrevice) * dMask * (0.50 + uVisc * 0.36);
         vec3 sauceCol = mix(uSauceColor, uSauceDeep, deepPool);
-        diffuseColor.rgb = mix(pastaCol, sauceCol, dMask * (0.88 + uVisc * 0.11));`
+        diffuseColor.rgb = mix(pastaCol, sauceCol, dMask * (0.72 + uVisc * 0.14));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -413,8 +413,8 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
     const fluidRenderer = new ScreenSpaceFluidRenderer({
       renderer,
       maxParticles: DRIP_MAX_PARTICLES,
-      particleRadius: 0.088,
-      footprintScale: 2.1,
+      particleRadius: 0.096,
+      footprintScale: 2.15,
       resolutionScale: 0.65,
       sauceColor,
       viscosityNorm: viscNorm,

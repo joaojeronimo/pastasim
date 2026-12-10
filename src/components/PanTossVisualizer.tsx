@@ -137,11 +137,11 @@ function createSauceCoatedPastaMaterial(
 
   const mat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: bronzeDie ? 0.86 : 0.44,
+    roughness: bronzeDie ? 0.84 : 0.48,
     metalness: 0.01,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.12,
-    reflectivity: 0.55,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.28,
+    reflectivity: 0.42,
     side: THREE.DoubleSide,
   });
 
@@ -186,8 +186,8 @@ function createSauceCoatedPastaMaterial(
           float n = sin(vLocalPos.x * 14.0 + uSeed) * cos(vLocalPos.y * 15.0 + uSeed * 0.7) * 0.5 + 0.5;
           float n2 = sin(vLocalPos.z * 18.0 - uSeed * 1.3) * 0.5 + 0.5;
           float patchNoise = mix(n, n2, 0.45);
-          float wetness = uCoat * 1.58 + vCrevice * 0.72 + (patchNoise - 0.5) * 0.24;
-          return smoothstep(0.24, 0.62, wetness);
+          float wetness = uCoat * 0.78 + vCrevice * 0.52 + (patchNoise - 0.5) * 0.20;
+          return smoothstep(0.36, 0.88, wetness);
         }`
       )
       .replace(
@@ -196,9 +196,9 @@ function createSauceCoatedPastaMaterial(
         float sMask = sauceMaskFn();
         float grain = sin(vLocalPos.x * 78.0) * cos(vLocalPos.y * 74.0) * sin(vLocalPos.z * 70.0) * 0.036;
         vec3 pastaCol = uSemolina * (1.0 + grain);
-        float deepPool = smoothstep(0.32, 0.88, vCrevice) * sMask * (0.52 + uVisc * 0.36);
+        float deepPool = smoothstep(0.40, 0.90, vCrevice) * sMask * (0.45 + uVisc * 0.32);
         vec3 sauceShade = mix(uSauceColor, uSauceDeep, deepPool);
-        diffuseColor.rgb = mix(pastaCol, sauceShade, sMask * (0.86 + uVisc * 0.13));`
+        diffuseColor.rgb = mix(pastaCol, sauceShade, sMask * (0.56 + uVisc * 0.14));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -346,8 +346,8 @@ export const PanTossVisualizer: React.FC<Props> = ({
       controlsRef.current.dist = 6.6;
     } else if (camPreset === 'threeQuarter') {
       controlsRef.current.theta = 0.42;
-      controlsRef.current.phi = 0.48;
-      controlsRef.current.dist = 6.3;
+      controlsRef.current.phi = 0.50;
+      controlsRef.current.dist = 6.75;
     } else {
       controlsRef.current.theta = 0.16;
       controlsRef.current.phi = 1.18;
@@ -625,23 +625,23 @@ export const PanTossVisualizer: React.FC<Props> = ({
         if (y >= LIP_HEIGHT) return R_RIM;
         return R_FLAT + Math.sqrt(Math.max(0, y / LIP_HEIGHT)) * (R_RIM - R_FLAT);
       },
-      maxHeight: 3.6,
+      maxHeight: 1.28,
     };
 
-    const FLUID_PARTICLES = 1350;
+    const FLUID_PARTICLES = 860;
     const panFluidSim = new PanFlipSauceSim({
       particleCount: FLUID_PARTICLES,
       resolution: 18,
       viscosityNorm: viscNorm,
       bowl: panBowl,
       surfaceSamples,
-      visualRadius: 0.17,
+      visualRadius: 0.115,
     });
     const fluidRenderer = new ScreenSpaceFluidRenderer({
       renderer,
       maxParticles: FLUID_PARTICLES,
-      particleRadius: 0.125,
-      footprintScale: 1.92,
+      particleRadius: 0.094,
+      footprintScale: 1.78,
       resolutionScale: 0.65,
       sauceColor,
       viscosityNorm: viscNorm,
@@ -865,7 +865,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
 
         // Controlled sauté wave launch: curves UP and BACK toward center of pan, gentle half-flip!
         if (prevU < 0.44 && u >= 0.44) {
-          const launchPower = 2.95 + ctrl.intensity * 2.15;
+          const launchPower = 2.55 + ctrl.intensity * 1.65;
           panFluidSim.launchWave(ctrl.intensity, viscNorm);
 
           for (const b of bodies) {
@@ -1131,7 +1131,11 @@ export const PanTossVisualizer: React.FC<Props> = ({
 
       // --- 3. REAL 3D FLIP FLUID SOLVER (@triforge/fluid-core) + PASTA CLING/RELEASE ---
       localGravity
-        .set(-panAccel.x * 0.42, gravity - panAccel.y * 0.35, -panAccel.z * 0.42)
+        .set(
+          Math.max(-6, Math.min(6, -panAccel.x * 0.24)),
+          gravity + Math.max(-4, Math.min(4, -panAccel.y * 0.18)),
+          Math.max(-6, Math.min(6, -panAccel.z * 0.24))
+        )
         .applyQuaternion(tmpInvQuat);
       const { detachedThisStep } = panFluidSim.step(dt, localGravity, panBowl, panLocalBodies, {
         viscosityNorm: viscNorm,

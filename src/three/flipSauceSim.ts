@@ -94,17 +94,19 @@ export class PanFlipSauceSim {
     this.clingMap.fill(-1);
     this.clingAnchors.fill(null);
 
-    // Fill the curved sauté pan bottom with a natural jittered 3D liquid volume
+    // Fill the curved sauté pan bottom with a realistic 2-layer simmering sauce pool
+    // (deep enough to coat & slosh, shallow enough that golden pasta sits proudly visible)
     const target = this.maxParticles;
-    const layers = 4;
+    const layers = 2;
+    const floorMargin = Math.max(0.11, this.visualRadius * 0.96);
     for (let i = 0; i < target; i++) {
       const layer = i % layers;
       const a = Math.random() * Math.PI * 2;
-      const r = Math.sqrt(Math.random()) * (1.72 + layer * 0.08);
-      const floor = this.bowl.floorY(r);
+      const r = Math.sqrt(Math.random()) * (1.64 + layer * 0.06);
+      const floor = this.bowl.floorY(r) + floorMargin;
       this.particles.push({
         x: Math.cos(a) * r,
-        y: floor + 0.05 + layer * 0.08 + Math.random() * 0.035,
+        y: floor + layer * 0.055 + Math.random() * 0.025,
         z: Math.sin(a) * r,
         vx: 0,
         vy: 0,
@@ -119,17 +121,17 @@ export class PanFlipSauceSim {
 
   /**
    * Apply a controlled sauté-pan wrist-snap wave impulse to free liquid in the front half of the pan,
-   * curling a real 3D FLIP wave up and back over the tumbling pasta.
+   * curling a cohesive 3D FLIP wave up and back over the tumbling pasta without exploding out of frame.
    */
   launchWave(intensity: number, viscosityNorm: number) {
-    const power = (2.8 + intensity * 2.1) * (1.0 - viscosityNorm * 0.22);
+    const power = (1.05 + intensity * 0.75) * (1.0 - viscosityNorm * 0.24);
     for (let i = 0; i < this.particles.length; i++) {
       if (this.clingMap[i] >= 0) continue;
       const p = this.particles[i];
-      const frontBias = Math.max(0, Math.min(1, (-p.x + 1.5) / 3.0));
-      p.vy += power * (0.45 + frontBias * 0.72) * (0.85 + Math.random() * 0.3);
-      p.vx += (0.85 + frontBias * 1.45) * (0.65 + intensity * 0.45);
-      p.vz += -p.z * 0.25 + (Math.random() - 0.5) * 0.4;
+      const frontBias = Math.max(0, Math.min(1, (-p.x + 1.45) / 2.9));
+      p.vy = Math.min(2.25, Math.max(p.vy, 0) + power * (0.32 + frontBias * 0.68) * (0.88 + Math.random() * 0.22));
+      p.vx = Math.min(2.1, p.vx + (0.55 + frontBias * 0.85) * (0.50 + intensity * 0.30));
+      p.vz += -p.z * 0.30 + (Math.random() - 0.5) * 0.18;
     }
   }
 
@@ -165,10 +167,10 @@ export class PanFlipSauceSim {
     }
 
     // Enforce curved pan bowl + two-way pasta cling/detach physics
-    const damp = Math.max(0.92, 1.0 - (0.35 + viscosityNorm * 2.1) * dt);
-    const maxSpeed = 6.2 - viscosityNorm * 1.8;
-    const floorMargin = Math.max(0.17, this.visualRadius * 1.15);
-    const wallMargin = Math.max(0.20, this.visualRadius * 1.25);
+    const damp = Math.max(0.91, 1.0 - (0.45 + viscosityNorm * 2.2) * dt);
+    const maxSpeed = 4.4 - viscosityNorm * 1.3;
+    const floorMargin = Math.max(0.12, this.visualRadius * 1.02);
+    const wallMargin = Math.max(0.16, this.visualRadius * 1.25);
 
     for (let i = 0; i < n; i++) {
       const p = pts[i];
@@ -365,6 +367,7 @@ export class DripFlipSauceSim {
   private particles: InternalFlipParticle[];
   private state: Uint8Array; // 0 = free/falling/plate, 1 = clinging on pasta, 2 = sliding down pasta
   private clingTimer: Float32Array;
+  private clingSampleIdx: Int32Array;
   private pastaSamples: DripSurfaceSample[];
   private plateY: number;
   private plateRadius: number;
@@ -409,12 +412,14 @@ export class DripFlipSauceSim {
     this.particles = (this.flip as unknown as FLIPInternals)._particles;
     this.state = new Uint8Array(opts.maxParticles);
     this.clingTimer = new Float32Array(opts.maxParticles);
+    this.clingSampleIdx = new Int32Array(opts.maxParticles).fill(-1);
   }
 
   reset() {
     this.particles.length = 0;
     this.state.fill(0);
     this.clingTimer.fill(0);
+    this.clingSampleIdx.fill(-1);
     this.spawnAccum = 0;
     this.plateHitCount = 0;
     this.clungCount = 0;
@@ -478,16 +483,22 @@ export class DripFlipSauceSim {
       const st = this.state[i];
 
       if (st === 1) {
-        // Clung to pasta ridge/crevice: gently settle and hold!
-        p.vx *= 0.65;
-        p.vy *= 0.65;
-        p.vz *= 0.65;
-        // Very slippery/low-trap sauces slowly release excess particles into sliding state
-        if (trapEfficiency < 0.72) {
-          this.clingTimer[i] -= dt * (0.42 - trapEfficiency * 0.45) * (1.15 - viscosityNorm * 0.65);
-          if (this.clingTimer[i] <= 0) {
-            this.state[i] = 2;
-          }
+        // Clung to pasta ridge/crevice: stay pinned to exact 3D surface sample!
+        const sIdx = this.clingSampleIdx[i];
+        if (sIdx >= 0 && sIdx < sampleCount) {
+          const sp = samples[sIdx];
+          p.x = sp.pos.x + sp.normal.x * 0.036;
+          p.y = sp.pos.y + sp.normal.y * 0.036;
+          p.z = sp.pos.z + sp.normal.z * 0.036;
+        }
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = 0;
+        // Excess or low-trap sauce slowly releases into sliding droplets
+        this.clingTimer[i] -= dt * (0.55 - trapEfficiency * 0.42) * (1.15 - viscosityNorm * 0.62);
+        if (this.clingTimer[i] <= 0) {
+          this.state[i] = 2;
+          this.clingSampleIdx[i] = -1;
         }
         clung++;
         continue;
@@ -535,20 +546,22 @@ export class DripFlipSauceSim {
             p.x = sp.pos.x + sp.normal.x * 0.045;
             p.y = sp.pos.y + sp.normal.y * 0.045;
             p.z = sp.pos.z + sp.normal.z * 0.045;
-            const clingChance = trapEfficiency * (0.45 + sp.crevice * 0.85) * (0.55 + viscosityNorm * 0.55);
+            const clingChance = trapEfficiency * (0.34 + sp.crevice * 0.62) * (0.52 + viscosityNorm * 0.48);
             if (clung < maxClung && Math.random() < clingChance) {
               this.state[i] = 1;
-              this.clingTimer[i] = 1.2 + trapEfficiency * 4.5 + sp.crevice * 3.0;
+              this.clingSampleIdx[i] = bestIdx;
+              this.clingTimer[i] = 0.85 + trapEfficiency * 3.6 + sp.crevice * 2.4;
               p.vx = 0;
               p.vy = 0;
               p.vz = 0;
               clung++;
               continue;
             } else {
-              // Deflect tangentially along pasta surface & slide down
+              // Deflect tangentially along pasta surface & slide down toward plate
               this.state[i] = 2;
+              this.clingSampleIdx[i] = -1;
               p.vx = sp.normal.x * 0.35 + (Math.random() - 0.5) * 0.15;
-              p.vy = -0.35 - (1 - viscosityNorm) * 0.45;
+              p.vy = -0.55 - (1 - viscosityNorm) * 0.55;
               p.vz = sp.normal.z * 0.35 + (Math.random() - 0.5) * 0.15;
               continue;
             }
@@ -556,9 +569,9 @@ export class DripFlipSauceSim {
         }
       }
 
-      // Ceramic plate collision & glossy puddle spreading
+      // Ceramic plate collision & glossy visible puddle spreading (cleared above plate floor for SSFR)
       const rXZ = Math.hypot(p.x, p.z);
-      const plateFloor = this.plateY + 0.03 + Math.max(0, (rXZ - 0.95) * 0.12);
+      const plateFloor = this.plateY + 0.095 + Math.max(0, (rXZ - 0.95) * 0.12);
       if (p.y <= plateFloor) {
         p.y = plateFloor;
         if (p.vy < -0.25) {
