@@ -415,7 +415,7 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
       maxParticles: DRIP_MAX_PARTICLES,
       particleRadius: 0.096,
       footprintScale: 2.15,
-      resolutionScale: 0.65,
+      resolutionScale: 1.0,
       sauceColor,
       viscosityNorm: viscNorm,
       opacity: Math.min(0.96, Math.max(0.26, sauce.emulsionCohesion * 0.62 + viscNorm * 0.38)),

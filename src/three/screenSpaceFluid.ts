@@ -91,22 +91,19 @@ void main() {
     gl_FragColor = vec4(0.0);
     return;
   }
-  float stp = clamp(uRadiusPx / d0 * 0.28, 1.0, 3.8);
-  float w[5];
-  w[0] = 0.227027;
-  w[1] = 0.194594;
-  w[2] = 0.121621;
-  w[3] = 0.054054;
-  w[4] = 0.016216;
+  float stp = clamp(uRadiusPx / d0 * 0.14, 1.0, 1.85);
   float inv2s2 = 1.0 / (2.0 * uSigmaR * uSigmaR);
-  float sum = d0 * w[0];
-  float wsum = w[0];
-  for (int i = 1; i <= 4; i++) {
-    vec2 off = uDir * uTexel * float(i) * stp;
+  float inv2sp2 = 1.0 / (2.0 * 3.2 * 3.2);
+  float sum = d0;
+  float wsum = 1.0;
+  for (int i = 1; i <= 7; i++) {
+    float fi = float(i);
+    float ws = exp(-fi * fi * inv2sp2);
+    vec2 off = uDir * uTexel * fi * stp;
     float a = readZ(vUv + off);
     float b = readZ(vUv - off);
-    float wa = a > 0.0 ? w[i] * exp(-(a - d0) * (a - d0) * inv2s2) : 0.0;
-    float wb = b > 0.0 ? w[i] * exp(-(b - d0) * (b - d0) * inv2s2) : 0.0;
+    float wa = a > 0.0 ? ws * exp(-(a - d0) * (a - d0) * inv2s2) : 0.0;
+    float wb = b > 0.0 ? ws * exp(-(b - d0) * (b - d0) * inv2s2) : 0.0;
     sum += a * wa + b * wb;
     wsum += wa + wb;
   }
@@ -170,14 +167,18 @@ void main() {
 
   vec3 p0 = viewPos(vUv, z0);
   vec3 dx = vec3(2.0 * uTexel.x * uInvProj.x * z0, 0.0, 0.0);
-  if (okR && (!okL || abs(zr - z0) < abs(z0 - zl))) {
+  if (okL && okR) {
+    dx = (viewPos(vUv + ox, zr) - viewPos(vUv - ox, zl)) * 0.5;
+  } else if (okR) {
     dx = viewPos(vUv + ox, zr) - p0;
   } else if (okL) {
     dx = p0 - viewPos(vUv - ox, zl);
   }
 
   vec3 dy = vec3(0.0, 2.0 * uTexel.y * uInvProj.y * z0, 0.0);
-  if (okT && (!okB || abs(zt - z0) < abs(z0 - zb))) {
+  if (okT && okB) {
+    dy = (viewPos(vUv + oy, zt) - viewPos(vUv - oy, zb)) * 0.5;
+  } else if (okT) {
     dy = viewPos(vUv + oy, zt) - p0;
   } else if (okB) {
     dy = p0 - viewPos(vUv - oy, zb);
@@ -233,32 +234,29 @@ void tapFluid(vec2 uv, float w, inout float z, inout vec3 n, inout float cov) {
 }
 
 vec3 kitchenEnv(vec3 dirWorld) {
-  // Warm studio kitchen overhead softbox + dark stove floor reflection
+  // Soft warm studio kitchen reflection (no harsh white blowout)
   float y = dirWorld.y;
-  vec3 floorCol = vec3(0.10, 0.08, 0.06);
-  vec3 wallCol = vec3(0.28, 0.22, 0.17);
-  vec3 ceilCol = vec3(1.15, 1.04, 0.88);
+  vec3 floorCol = vec3(0.08, 0.06, 0.05);
+  vec3 wallCol = vec3(0.24, 0.18, 0.14);
+  vec3 ceilCol = vec3(0.72, 0.64, 0.54);
   vec3 env = mix(floorCol, wallCol, smoothstep(-0.45, 0.12, y));
-  env = mix(env, ceilCol, smoothstep(0.12, 0.72, y));
-  // Soft overhead range-hood light panel
-  float panel = smoothstep(0.55, 0.92, dot(normalize(dirWorld), normalize(vec3(0.32, 0.88, 0.35))));
-  env += vec3(1.25, 1.15, 0.96) * panel * 0.75;
+  env = mix(env, ceilCol, smoothstep(0.12, 0.78, y));
+  float panel = smoothstep(0.45, 0.94, dot(normalize(dirWorld), normalize(vec3(0.32, 0.88, 0.35))));
+  env += vec3(0.34, 0.30, 0.24) * panel;
   return env;
 }
 
 void main() {
   vec3 scene = texture2D(tScene, vUv).rgb;
-  // Validity-weighted bilinear upsample from fluid buffer
-  vec2 st = vUv / uTexel - 0.5;
-  vec2 f = fract(st);
-  vec2 uv0 = (floor(st) + 0.5) * uTexel;
+  // Smooth 5-tap validity-weighted depth & normal filter (eliminates pixelation & normal spikes)
   float wz = 0.0;
   float cov = 0.0;
   vec3 nsum = vec3(0.0);
-  tapFluid(uv0, (1.0 - f.x) * (1.0 - f.y), wz, nsum, cov);
-  tapFluid(uv0 + vec2(uTexel.x, 0.0), f.x * (1.0 - f.y), wz, nsum, cov);
-  tapFluid(uv0 + vec2(0.0, uTexel.y), (1.0 - f.x) * f.y, wz, nsum, cov);
-  tapFluid(uv0 + uTexel, f.x * f.y, wz, nsum, cov);
+  tapFluid(vUv, 0.40, wz, nsum, cov);
+  tapFluid(vUv + vec2(uTexel.x, 0.0), 0.15, wz, nsum, cov);
+  tapFluid(vUv - vec2(uTexel.x, 0.0), 0.15, wz, nsum, cov);
+  tapFluid(vUv + vec2(0.0, uTexel.y), 0.15, wz, nsum, cov);
+  tapFluid(vUv - vec2(0.0, uTexel.y), 0.15, wz, nsum, cov);
 
   vec3 color = scene;
   if (cov > 0.04) {
@@ -293,20 +291,23 @@ void main() {
     float turbMix = clamp((1.0 - (T.r + T.g + T.b) / 3.0) * (0.45 + uScatter * 0.65) + uScatter * 0.45 * edgeThin, 0.0, 0.98);
     vec3 liquidBody = mix(refracted, litBody, turbMix);
 
-    // Wet Schlick Fresnel + kitchen environment reflection + crisp glossy specular
+    // Velvety wet Schlick Fresnel + soft broad oil-sheen specular (zero harsh white firefly dots)
     float cosTheta = clamp(dot(N, V), 0.0, 1.0);
-    float F0 = 0.035;
-    float fresnel = F0 + (1.0 - F0) * pow(1.0 - cosTheta, 4.2);
+    float F0 = 0.028;
+    float fresnel = F0 + (1.0 - F0) * pow(1.0 - cosTheta, 4.5);
     vec3 Rworld = normalize(uViewToWorld * reflect(-V, N));
     vec3 envRefl = kitchenEnv(Rworld);
 
     vec3 H = normalize(uKeyDirView + V);
-    float shininess = mix(140.0, 48.0, uRoughness);
-    float spec = pow(max(dot(N, H), 0.0), shininess) * mix(1.45, 0.75, uRoughness);
+    float shininess = mix(34.0, 14.0, uRoughness);
+    float rawSpec = pow(max(dot(N, H), 0.0), shininess) * mix(0.42, 0.20, uRoughness);
     vec3 H2 = normalize(uFillDirView + V);
-    float spec2 = pow(max(dot(N, H2), 0.0), 36.0) * 0.22;
+    rawSpec += pow(max(dot(N, H2), 0.0), 18.0) * 0.12;
+    // Soft-knee highlight compression prevents any single pixel from blowing out to harsh white
+    float softSpec = rawSpec / (1.0 + rawSpec * 1.4);
+    vec3 sheenTint = mix(uSauceColor * 0.45 + vec3(0.55, 0.50, 0.44), vec3(1.0, 0.94, 0.86), 0.55);
 
-    vec3 fluidCol = mix(liquidBody, envRefl, fresnel * 0.62) + vec3(1.0, 0.96, 0.90) * (spec + spec2);
+    vec3 fluidCol = mix(liquidBody, envRefl, fresnel * 0.30) + sheenTint * softSpec;
 
     // Strict depth occlusion against opaque 3D pasta and pan walls
     float depthDiff = sd - (wz - uDepthBias);
@@ -369,16 +370,23 @@ export class ScreenSpaceFluidRenderer {
 
   constructor(opts: SauceFluidRenderOptions) {
     this.renderer = opts.renderer;
-    this.resScale = opts.resolutionScale ?? 0.65;
+    this.resScale = opts.resolutionScale ?? 1.0;
     this.particleRadius = opts.particleRadius;
     this.footprintScale = opts.footprintScale ?? 1.85;
 
-    const makeFloatRT = (w: number, h: number) =>
+    // Prefer full 32-bit float RTs on WebGL2 when linear filtering is supported
+    const hasFloatRT =
+      this.renderer.capabilities.isWebGL2 &&
+      Boolean(this.renderer.extensions.get('EXT_color_buffer_float')) &&
+      Boolean(this.renderer.extensions.get('OES_texture_float_linear'));
+    const fluidFloatType = hasFloatRT ? THREE.FloatType : THREE.HalfFloatType;
+
+    const makeFloatRT = (w: number, h: number, nearest = false) =>
       new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
+        type: fluidFloatType,
         format: THREE.RGBAFormat,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
+        minFilter: nearest ? THREE.NearestFilter : THREE.LinearFilter,
+        magFilter: nearest ? THREE.NearestFilter : THREE.LinearFilter,
         depthBuffer: false,
         stencilBuffer: false,
       });
@@ -393,7 +401,7 @@ export class ScreenSpaceFluidRenderer {
     this.sceneRT.depthTexture.format = THREE.DepthFormat;
     this.sceneRT.depthTexture.type = THREE.UnsignedIntType;
 
-    this.depthRT = makeFloatRT(512, 512);
+    this.depthRT = makeFloatRT(512, 512, true);
     this.blurPingRT = makeFloatRT(512, 512);
     this.blurPongRT = makeFloatRT(512, 512);
     this.prevDepthRT = makeFloatRT(512, 512);

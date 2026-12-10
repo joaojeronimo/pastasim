@@ -642,7 +642,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
       maxParticles: FLUID_PARTICLES,
       particleRadius: 0.094,
       footprintScale: 1.78,
-      resolutionScale: 0.65,
+      resolutionScale: 1.0,
       sauceColor,
       viscosityNorm: viscNorm,
       opacity: Math.min(0.96, Math.max(0.26, sauce.emulsionCohesion * 0.62 + viscNorm * 0.38)),
