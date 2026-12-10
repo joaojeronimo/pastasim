@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-primary: #0f0c0a;
+    --bg-panel: #171310;
+    --bg-elevated: #211b16;
+    --border-warm: rgba(245, 239, 230, 0.1);
+    --accent-terracotta: #e05a33;
+    --accent-semolina: #e8b84b;
+    --accent-basil: #5e9e56;
+    --text-cream: #f5efe6;
+    --text-muted: #a6998a;
+  }
+
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-primary);
+    color: var(--text-cream);
+    overflow-x: hidden;
+  }
+
+  .font-serif-display {
+    font-family: 'Fraunces', Georgia, serif;
+  }
+
+  .font-mono-tech {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+  }
+}
+
+/* Custom range slider */
+input[type='range'].lab-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(245, 239, 230, 0.12);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].lab-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #e8b84b;
+  border: 2px solid #0f0c0a;
+  box-shadow: 0 0 0 2px rgba(232, 184, 75, 0.35);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range'].lab-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  background: #f5cd6a;
+}
+
+input[type='range'].lab-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #e8b84b;
+  border: 2px solid #0f0c0a;
+  box-shadow: 0 0 0 2px rgba(232, 184, 75, 0.35);
+  transition: transform 0.12s ease;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 12, 10, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(245, 239, 230, 0.16);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 239, 230, 0.28);
+}
