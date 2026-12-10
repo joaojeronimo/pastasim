@@ -6,8 +6,11 @@ import { PastaShape } from '../data/pastaShapes';
 import { SAUCE_MODIFIERS, SauceState } from '../data/sauces';
 import { SimulationResult } from '../physics/simulationEngine';
 import { createPastaGeometry } from '../three/pastaGeometry';
-import { PanBowlCollider, PanFlipSauceSim, PastaColliderBody } from '../three/flipSauceSim';
-import { ScreenSpaceFluidRenderer } from '../three/screenSpaceFluid';
+import {
+  SauceHeightfieldSim,
+  createCircularSauceGeometry,
+  createSauceSurfaceMaterial,
+} from '../three/sauceHeightfieldSim';
 
 interface Props {
   pasta: PastaShape;
@@ -617,8 +620,46 @@ export const PanTossVisualizer: React.FC<Props> = ({
       }
     }
 
-    // --- REAL 3D FLIP FLUID ENGINE (@triforge/fluid-core) + SCREEN-SPACE FLUID RENDERER ---
-    const panBowl: PanBowlCollider = {
+    // --- GPU 2D HEIGHTFIELD SAUCE SIMULATION (ADAPTED FROM jeantimex/threejs-water) ---
+    const poolMaxR = R_FLAT + (R_RIM - R_FLAT) * 0.88;
+    const basePoolLevel = 0.36 + viscNorm * 0.06;
+    const sauceSim = new SauceHeightfieldSim(renderer, {
+      size: 256,
+      domainRadius: poolMaxR,
+      circular: true,
+    });
+    const poolGeo = createCircularSauceGeometry(60, 96);
+    const { mat: poolMat, uniforms: poolUniforms } = createSauceSurfaceMaterial({
+      color: sauceColor,
+      highlightColor: new THREE.Color(sauce.highlightColor),
+      viscosityNorm: viscNorm,
+      emulsionCohesion: sauce.emulsionCohesion,
+      starchPct: sauce.starchPct,
+      heatNorm,
+      domainRadius: poolMaxR,
+      baseLevel: basePoolLevel,
+      heightScale: 1.45,
+      panBowl: { rFlat: R_FLAT, rRim: R_RIM, lipHeight: LIP_HEIGHT },
+    });
+    poolUniforms.tSauce.value = sauceSim.texture;
+    const poolMesh = new THREE.Mesh(poolGeo, poolMat);
+    poolMesh.receiveShadow = true;
+    panGroup.add(poolMesh);
+
+    // Seed gentle organic starting ripples so the sauce immediately looks alive
+    sauceSim.addDrop(-0.45, 0.2, 0.55, 0.035);
+    sauceSim.addDrop(0.5, -0.25, 0.5, -0.028);
+    sauceSim.step(
+      {
+        viscosityNorm: viscNorm,
+        shearThinning: sauce.shearThinning,
+        emulsionCohesion: sauce.emulsionCohesion,
+        starchPct: sauce.starchPct,
+      },
+      3
+    );
+
+    const panBowl = {
       floorY: panFloorYAt,
       maxRadiusAtY: (y: number) => {
         if (y <= 0.02) return R_FLAT;
@@ -628,29 +669,38 @@ export const PanTossVisualizer: React.FC<Props> = ({
       maxHeight: 1.28,
     };
 
-    const FLUID_PARTICLES = 1750;
-    const panFluidSim = new PanFlipSauceSim({
-      particleCount: FLUID_PARTICLES,
-      resolution: 18,
-      viscosityNorm: viscNorm,
-      bowl: panBowl,
-      surfaceSamples,
-      visualRadius: 0.082,
+    // Sleek stretched teardrop droplets that flick off airborne pasta during vigorous tosses
+    const DROPLET_COUNT = 32;
+    const dropPts: THREE.Vector2[] = [];
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      const r = Math.sin(t * Math.PI) * Math.pow(1 - t * 0.45, 0.65) * 0.042;
+      dropPts.push(new THREE.Vector2(Math.max(0.001, r), (t - 0.5) * 0.13));
+    }
+    const dropletGeo = new THREE.LatheGeometry(dropPts, 10);
+    const dropletMat = new THREE.MeshPhysicalMaterial({
+      color: sauceColor,
+      roughness: 0.16 + viscNorm * 0.16,
+      metalness: 0.02,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
     });
-    const fluidRenderer = new ScreenSpaceFluidRenderer({
-      renderer,
-      maxParticles: FLUID_PARTICLES,
-      particleRadius: 0.060,
-      footprintScale: 1.95,
-      resolutionScale: 1.0,
-      sauceColor,
-      viscosityNorm: viscNorm,
-      opacity: Math.min(0.96, Math.max(0.26, sauce.emulsionCohesion * 0.62 + viscNorm * 0.38)),
-    });
-    fluidRenderer.resize(width, height);
+    const dropletInst = new THREE.InstancedMesh(dropletGeo, dropletMat, DROPLET_COUNT);
+    scene.add(dropletInst);
+    const droplets: RunoffDroplet[] = Array.from({ length: DROPLET_COUNT }, () => ({
+      active: false,
+      pos: new THREE.Vector3(0, -10, 0),
+      vel: new THREE.Vector3(),
+      scale: 0.6,
+    }));
+    let nextDropletIdx = 0;
+    let simmerTimer = 0;
 
     let totalSlipDrops = 0;
-    const panLocalBodies: PastaColliderBody[] = [];
+    const prevLocalCenters: THREE.Vector3[] = [];
+    const currLocalCenters: THREE.Vector3[] = [];
+    const bodyRadii: number[] = [];
+    const prevInPan: boolean[] = [];
 
     const spawnBodies = () => {
       for (const b of bodies) {
@@ -658,7 +708,10 @@ export const PanTossVisualizer: React.FC<Props> = ({
         (b.mesh.material as THREE.Material).dispose();
       }
       bodies.length = 0;
-      panLocalBodies.length = 0;
+      prevLocalCenters.length = 0;
+      currLocalCenters.length = 0;
+      bodyRadii.length = 0;
+      prevInPan.length = 0;
       totalSlipDrops = 0;
       for (let i = 0; i < pieceCount; i++) {
         const { mat, uniforms } = createSauceCoatedPastaMaterial(
@@ -801,7 +854,8 @@ export const PanTossVisualizer: React.FC<Props> = ({
         ctrl.resetRequested = false;
         spawnBodies();
         spawnSolids();
-        panFluidSim.resetPool();
+        sauceSim.reset();
+        for (const d of droplets) d.active = false;
       }
 
       // --- 1. SMOOTH 4-PHASE CHEF SAUTÉ PAN KINEMATICS ---
@@ -866,7 +920,9 @@ export const PanTossVisualizer: React.FC<Props> = ({
         // Controlled sauté wave launch: curves UP and BACK toward center of pan, gentle half-flip!
         if (prevU < 0.44 && u >= 0.44) {
           const launchPower = 2.55 + ctrl.intensity * 1.65;
-          panFluidSim.launchWave(ctrl.intensity, viscNorm);
+          const waveAmp = (0.095 + ctrl.intensity * 0.085) * (1.0 - viscNorm * 0.25);
+          sauceSim.addDrop(-1.05, 0, 1.15, waveAmp);
+          sauceSim.addDrop(0.75, 0, 1.05, -waveAmp * 0.72);
 
           for (const b of bodies) {
             const relX = b.pos.x - panPos.x;
@@ -1102,60 +1158,128 @@ export const PanTossVisualizer: React.FC<Props> = ({
 
       const avgCoatFrac = coatSum / Math.max(1, bodies.length);
 
-      // Update pasta transforms, shader uniforms, and pan-local colliders for FLIP fluid
+      // Update pasta transforms and GPU heightfield sauce simulation
       panGroup.updateMatrixWorld(true);
-      while (panLocalBodies.length < bodies.length) {
-        panLocalBodies.push({
-          pos: new THREE.Vector3(),
-          vel: new THREE.Vector3(),
-          quat: new THREE.Quaternion(),
-          radius: pieceRadius,
-          coating: 0,
-          airborne: false,
-        });
+      // --- 2b. GPU HEIGHTFIELD SAUCE SIMULATION (threejs-water + viscosity & shear-thinning) ---
+      while (prevLocalCenters.length < bodies.length) {
+        prevLocalCenters.push(new THREE.Vector3(0, 2, 0));
+        currLocalCenters.push(new THREE.Vector3(0, 2, 0));
+        bodyRadii.push(pieceRadius);
+        prevInPan.push(true);
       }
+      let maxSpeedSum = 0;
       for (let bi = 0; bi < bodies.length; bi++) {
         const b = bodies[bi];
         b.mesh.position.copy(b.pos);
         b.mesh.quaternion.copy(b.quat);
+
+        prevLocalCenters[bi].copy(currLocalCenters[bi]);
+        tmpLocal.copy(b.pos).sub(panPos).applyQuaternion(tmpInvQuat);
+        // Y measured relative to rest sauce surface height (0 = at surface, < 0 = submerged)
+        currLocalCenters[bi].set(tmpLocal.x, tmpLocal.y - basePoolLevel, tmpLocal.z);
+        bodyRadii[bi] = b.radius * 1.15;
+
+        const relSpeed = b.vel.distanceTo(panVel);
+        maxSpeedSum += relSpeed;
+
+        // Splash ripple when airborne pasta lands back into the sauce pool
+        if (!prevInPan[bi] && b.inPan && Math.hypot(tmpLocal.x, tmpLocal.z) < poolMaxR * 0.92) {
+          const splashStr = Math.min(0.11, 0.032 + relSpeed * 0.016) * (1.0 - viscNorm * 0.25);
+          sauceSim.addDrop(tmpLocal.x, tmpLocal.z, b.radius * 1.35, -splashStr);
+        }
+        prevInPan[bi] = b.inPan;
+
+        // Dynamic sauce coating when submerged in pool or tossed with emulsified sauce
+        if (tmpLocal.y < basePoolLevel + b.radius * 0.65) {
+          const coatGain = (0.14 + trapEfficiency * 0.34) * (0.55 + viscNorm * 0.45) * dt;
+          b.coating = Math.min(maxCling, b.coating + coatGain);
+        } else if (!b.inPan && b.vel.y > 0.35 && Math.random() < slipRate * dt * 1.8) {
+          // Shed sleek glossy droplet from airborne pasta when viscosity/cling is low
+          const dr = droplets[nextDropletIdx];
+          nextDropletIdx = (nextDropletIdx + 1) % DROPLET_COUNT;
+          dr.active = true;
+          dr.pos.copy(b.pos).add(new THREE.Vector3((Math.random() - 0.5) * 0.15, -0.06, (Math.random() - 0.5) * 0.15));
+          dr.vel.copy(b.vel).multiplyScalar(0.55);
+          dr.vel.y -= 0.4;
+          dr.scale = 0.65 + viscNorm * 0.5;
+          totalSlipDrops++;
+        }
         b.uniforms.uCoat.value = b.coating;
-
-        const lb = panLocalBodies[bi];
-        lb.pos.copy(b.pos).sub(panPos).applyQuaternion(tmpInvQuat);
-        lb.vel.copy(b.vel).sub(panVel).applyQuaternion(tmpInvQuat);
-        lb.quat.copy(tmpInvQuat).multiply(b.quat);
-        lb.radius = b.radius;
-        lb.coating = b.coating;
-        lb.airborne = !b.inPan;
       }
 
-      // --- 3. REAL 3D FLIP FLUID SOLVER (@triforge/fluid-core) + PASTA CLING/RELEASE ---
-      localGravity
-        .set(
-          Math.max(-6, Math.min(6, -panAccel.x * 0.24)),
-          gravity + Math.max(-4, Math.min(4, -panAccel.y * 0.18)),
-          Math.max(-6, Math.min(6, -panAccel.z * 0.24))
-        )
-        .applyQuaternion(tmpInvQuat);
-      const { detachedThisStep } = panFluidSim.step(dt, localGravity, panBowl, panLocalBodies, {
-        viscosityNorm: viscNorm,
-        trapEfficiency,
-        maxCling,
-        slipRate,
-      });
-      totalSlipDrops += detachedThisStep;
-      // Sync coating increments earned from real fluid particle adhesion back onto pasta meshes
-      for (let bi = 0; bi < bodies.length; bi++) {
-        bodies[bi].coating = panLocalBodies[bi].coating;
-        bodies[bi].uniforms.uCoat.value = bodies[bi].coating;
+      // Pasta wakes & displacement via threejs-water CompoundSphereDisplacement
+      if (dt > 0) {
+        sauceSim.moveSpheres(
+          prevLocalCenters,
+          currLocalCenters,
+          bodyRadii,
+          0.85 + viscNorm * 0.35
+        );
       }
-      const activeFluidN = panFluidSim.writeWorldParticles(
-        fluidRenderer.getPositionArray(),
-        fluidRenderer.getScaleArray(),
-        panGroup.matrixWorld,
-        viscNorm
-      );
-      fluidRenderer.commitParticles(activeFluidN);
+
+      // Gentle simmering convection ripples when hot
+      if (sauce.temperatureC >= 64 && dt > 0) {
+        simmerTimer += dt;
+        const simmerInterval = 0.24 - heatNorm * 0.12 + viscNorm * 0.14;
+        if (simmerTimer >= simmerInterval) {
+          simmerTimer = 0;
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.sqrt(Math.random()) * R_FLAT * 0.85;
+          sauceSim.addDrop(Math.cos(a) * r, Math.sin(a) * r, 0.22 + viscNorm * 0.1, (0.012 + heatNorm * 0.014) * (1 - viscNorm * 0.4));
+        }
+      }
+
+      // Step viscous 2D wave equation with shear-thinning & pan-tilt slosh forcing
+      const shearRate = Math.min(1, (panAccel.length() * 0.08 + maxSpeedSum / Math.max(1, bodies.length) * 0.18));
+      const tiltForceX = Math.max(-0.045, Math.min(0.045, (-panAccel.x * 0.0028 - Math.sin(panPitch) * 0.032)));
+      const tiltForceZ = Math.max(-0.03, Math.min(0.03, -panAccel.z * 0.0022));
+      if (dt > 0) {
+        sauceSim.step(
+          {
+            viscosityNorm: viscNorm,
+            shearThinning: sauce.shearThinning,
+            emulsionCohesion: sauce.emulsionCohesion,
+            starchPct: sauce.starchPct,
+            shearRate,
+            tiltForceX,
+            tiltForceZ,
+          },
+          2
+        );
+      }
+      const tNow = clock.elapsedTime;
+      poolUniforms.tSauce.value = sauceSim.texture;
+      poolUniforms.uTime.value = tNow;
+
+      // Update sleek airborne glaze droplets & trigger plate/pool splash ripples on landing
+      for (let di = 0; di < DROPLET_COUNT; di++) {
+        const dr = droplets[di];
+        if (dr.active) {
+          dr.vel.y += gravity * dt;
+          dr.pos.addScaledVector(dr.vel, dt);
+          tmpLocal.copy(dr.pos).sub(panPos).applyQuaternion(tmpInvQuat);
+          const r = Math.hypot(tmpLocal.x, tmpLocal.z);
+          if (tmpLocal.y <= basePoolLevel || r > R_RIM) {
+            if (r < poolMaxR * 0.92) {
+              sauceSim.addDrop(tmpLocal.x, tmpLocal.z, 0.22, -0.028);
+            }
+            dr.active = false;
+            dummy.position.set(0, -20, 0);
+            dummy.scale.set(0.001, 0.001, 0.001);
+          } else {
+            dummy.position.copy(dr.pos);
+            const stretch = 1.0 + Math.min(1.4, Math.abs(dr.vel.y) * 0.25);
+            dummy.rotation.set(0, 0, Math.atan2(dr.vel.x, Math.max(0.5, -dr.vel.y)) * 0.4);
+            dummy.scale.set(dr.scale, dr.scale * stretch, dr.scale);
+          }
+        } else {
+          dummy.position.set(0, -20, 0);
+          dummy.scale.set(0.001, 0.001, 0.001);
+        }
+        dummy.updateMatrix();
+        dropletInst.setMatrixAt(di, dummy.matrix);
+      }
+      dropletInst.instanceMatrix.needsUpdate = true;
 
       // --- 6. SOLID MODIFIER BITS (CONTAINED INSIDE PAN) ---
       if (solidCount > 0) {
@@ -1251,7 +1375,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
       camera.position.set(camX + 0.35, camY, camZ);
       camera.lookAt(0.12, 0.48, 0);
 
-      fluidRenderer.render(scene, camera);
+      renderer.render(scene, camera);
 
       hudFrame++;
       if (hudFrame % 10 === 0) {
@@ -1277,14 +1401,17 @@ export const PanTossVisualizer: React.FC<Props> = ({
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(pr);
       renderer.setSize(w, h);
-      fluidRenderer.resize(w, h);
     };
     window.addEventListener('resize', onResize);
 
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', onResize);
-      fluidRenderer.dispose();
+      sauceSim.dispose();
+      poolGeo.dispose();
+      poolMat.dispose();
+      dropletGeo.dispose();
+      dropletMat.dispose();
       envTex.dispose();
       pmrem.dispose();
       brushedTex.dispose();

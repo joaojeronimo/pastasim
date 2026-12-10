@@ -325,7 +325,8 @@ export class PanFlipSauceSim {
     outPos: Float32Array,
     outScale: Float32Array,
     panMatrixWorld: THREE.Matrix4,
-    viscosityNorm: number
+    viscosityNorm: number,
+    poolSurfaceY = -10
   ): number {
     const pts = this.particles;
     const n = pts.length;
@@ -336,15 +337,22 @@ export class PanFlipSauceSim {
     const e12 = e[12], e13 = e[13], e14 = e[14];
 
     const clingScale = 0.72 + viscosityNorm * 0.28;
+    let outCount = 0;
     for (let i = 0; i < n; i++) {
       const p = pts[i];
-      const j = i * 3;
+      const isClung = this.clingMap[i] >= 0;
+      // Skip particles submerged inside the continuous 3D liquid pool mesh (prevents blobby lumps on the smooth pool)
+      if (!isClung && p.y < poolSurfaceY) continue;
+      const j = outCount * 3;
       outPos[j] = e0 * p.x + e4 * p.y + e8 * p.z + e12;
       outPos[j + 1] = e1 * p.x + e5 * p.y + e9 * p.z + e13;
       outPos[j + 2] = e2 * p.x + e6 * p.y + e10 * p.z + e14;
-      outScale[i] = this.clingMap[i] >= 0 ? clingScale : 1.0;
+      // Smoothly emerge from pool surface
+      const emerge = isClung ? clingScale : Math.min(1.0, (p.y - poolSurfaceY) * 3.5 + 0.35);
+      outScale[outCount] = emerge;
+      outCount++;
     }
-    return n;
+    return outCount;
   }
 }
 
@@ -603,16 +611,21 @@ export class DripFlipSauceSim {
   writeWorldParticles(outPos: Float32Array, outScale: Float32Array, viscosityNorm: number): number {
     const pts = this.particles;
     const n = pts.length;
-    const clingScale = 0.78 + viscosityNorm * 0.28;
+    const clingScale = 0.72 + viscosityNorm * 0.22;
+    let outCount = 0;
     for (let i = 0; i < n; i++) {
       const p = pts[i];
-      const j = i * 3;
+      // Continuous 3D ribbon handles the pouring stream above pasta and continuous puddle mesh handles plate;
+      // SSFR renders real 3D clinging film & falling underside drips!
+      if (this.state[i] === 0 && (p.y > this.pastaMaxY + 0.04 || p.y <= this.plateY + 0.12)) continue;
+      const j = outCount * 3;
       outPos[j] = p.x;
       outPos[j + 1] = p.y;
       outPos[j + 2] = p.z;
-      outScale[i] = this.state[i] === 1 ? clingScale : 1.0;
+      outScale[outCount] = this.state[i] === 1 ? clingScale : 0.92;
+      outCount++;
     }
-    return n;
+    return outCount;
   }
 }
 

@@ -6,8 +6,11 @@ import { PastaShape } from '../data/pastaShapes';
 import { SAUCE_MODIFIERS, SauceState } from '../data/sauces';
 import { SimulationResult } from '../physics/simulationEngine';
 import { createPastaGeometry } from '../three/pastaGeometry';
-import { DripFlipSauceSim, DripSurfaceSample } from '../three/flipSauceSim';
-import { ScreenSpaceFluidRenderer } from '../three/screenSpaceFluid';
+import {
+  SauceHeightfieldSim,
+  createCircularSauceGeometry,
+  createSauceSurfaceMaterial,
+} from '../three/sauceHeightfieldSim';
 
 interface Props {
   pasta: PastaShape;
@@ -359,6 +362,41 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
     ladleSauce.position.y = -0.05;
     ladleGroup.add(ladleSauce);
 
+    // --- 3b. CONTINUOUS SILKY 3D POURING RIBBON & GPU HEIGHTFIELD PUDDLE (threejs-water) ---
+    const STREAM_RINGS = 20;
+    const STREAM_SEGS = 20;
+    const streamGeo = new THREE.CylinderGeometry(1, 1, 1, STREAM_SEGS, STREAM_RINGS, true);
+    const streamMesh = new THREE.Mesh(streamGeo, sauceLiquidMat);
+    streamMesh.castShadow = true;
+    scene.add(streamMesh);
+
+    const puddleMaxR = 1.42;
+    const puddleSim = new SauceHeightfieldSim(renderer, {
+      size: 256,
+      domainRadius: puddleMaxR,
+      circular: true,
+    });
+    const puddleGeo = createCircularSauceGeometry(48, 72);
+    const { mat: puddleMat, uniforms: puddleUniforms } = createSauceSurfaceMaterial({
+      color: sauceColor,
+      highlightColor: new THREE.Color(sauce.highlightColor),
+      viscosityNorm: viscNorm,
+      emulsionCohesion: sauce.emulsionCohesion,
+      starchPct: sauce.starchPct,
+      heatNorm: Math.max(0, Math.min(1, (sauce.temperatureC - 45) / 50)),
+      domainRadius: puddleMaxR,
+      baseLevel: plateY + 0.004,
+      heightScale: 0.72,
+      isPuddle: true,
+    });
+    puddleUniforms.tSauce.value = puddleSim.texture;
+    const puddleMesh = new THREE.Mesh(puddleGeo, puddleMat);
+    puddleMesh.receiveShadow = true;
+    puddleMesh.visible = false;
+    scene.add(puddleMesh);
+    let streamFade = 0;
+    let puddleRadius = 0.01;
+
     const trapEfficiency = Math.min(
       0.95,
       Math.max(
@@ -369,58 +407,59 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
       )
     );
 
-    // --- 4. SAMPLE REAL 3D PASTA SURFACE FOR FLIP COLLISION & CLING ---
+    // --- 4. SAMPLE UNDERSIDE ANCHORS ON 3D PASTA FOR VISCOUS HANGING & FALLING TEARDROPS ---
     const posAttrP = pastaGeo.attributes.position as THREE.BufferAttribute;
-    const normAttrP = pastaGeo.attributes.normal as THREE.BufferAttribute;
-    const crevAttrP = pastaGeo.attributes.crevice as THREE.BufferAttribute | undefined;
     const pVertCount = posAttrP.count;
-    const pastaSamples: DripSurfaceSample[] = [];
+    const undersideAnchors: THREE.Vector3[] = [];
     {
       const vP = new THREE.Vector3();
-      const vN = new THREE.Vector3();
       const ySpan = Math.max(0.01, pastaMaxY - pastaMinY);
-      const step = Math.max(1, Math.floor(pVertCount / 260));
-      for (let i = 0; i < pVertCount && pastaSamples.length < 260; i += step) {
-        const c = crevAttrP ? crevAttrP.getX(i) : 0.3;
+      const step = Math.max(1, Math.floor(pVertCount / 220));
+      for (let i = 0; i < pVertCount && undersideAnchors.length < 48; i += step) {
         vP.fromBufferAttribute(posAttrP, i);
-        vN.fromBufferAttribute(normAttrP, i).normalize();
-        const hNorm = Math.max(0, Math.min(1, (vP.y - pastaMinY) / ySpan));
-        pastaSamples.push({
-          pos: new THREE.Vector3(vP.x, vP.y + pastaCenterY, vP.z),
-          normal: vN.clone(),
-          crevice: c,
-          heightNorm: hNorm,
-        });
+        const hNorm = (vP.y - pastaMinY) / ySpan;
+        if (hNorm < 0.38) {
+          undersideAnchors.push(new THREE.Vector3(vP.x, vP.y + pastaCenterY, vP.z));
+        }
+      }
+      if (undersideAnchors.length === 0) {
+        undersideAnchors.push(new THREE.Vector3(0, pastaBotWorldY + 0.02, 0));
       }
     }
 
     const halfW = (orientedBox.max.x - orientedBox.min.x) * 0.36;
     const halfD = (orientedBox.max.z - orientedBox.min.z) * 0.32;
-    const pastaBoundRadius = Math.max(halfW, halfD, (pastaMaxY - pastaMinY) * 0.5) * 1.25;
 
-    // --- 5. REAL 3D FLIP FLUID ENGINE (@triforge/fluid-core) + SCREEN-SPACE FLUID RENDERER ---
-    const DRIP_MAX_PARTICLES = 1550;
-    const dripFluidSim = new DripFlipSauceSim({
-      maxParticles: DRIP_MAX_PARTICLES,
-      viscosityNorm: viscNorm,
-      pastaSamples,
-      plateY,
-      plateRadius: 1.48,
-      pastaMinY: pastaBotWorldY,
-      pastaMaxY: pastaTopWorldY,
-      pastaRadius: pastaBoundRadius,
-    });
-    const fluidRenderer = new ScreenSpaceFluidRenderer({
-      renderer,
-      maxParticles: DRIP_MAX_PARTICLES,
-      particleRadius: 0.062,
-      footprintScale: 2.05,
-      resolutionScale: 1.0,
-      sauceColor,
-      viscosityNorm: viscNorm,
-      opacity: Math.min(0.96, Math.max(0.26, sauce.emulsionCohesion * 0.62 + viscNorm * 0.38)),
-    });
-    fluidRenderer.resize(width, height);
+    // Sleek lathe-shaped viscous teardrops that form on pasta underside, stretch, detach & ripple the puddle
+    const DRIP_COUNT = 22;
+    const tearPts: THREE.Vector2[] = [];
+    for (let i = 0; i <= 12; i++) {
+      const t = i / 12; // 0 = bottom bulb, 1 = top filament tip
+      const r = Math.sin(Math.pow(t, 0.7) * Math.PI) * Math.pow(1 - t * 0.55, 0.7) * 0.045;
+      tearPts.push(new THREE.Vector2(Math.max(0.001, r), (t - 0.38) * 0.16));
+    }
+    const tearGeo = new THREE.LatheGeometry(tearPts, 12);
+    const tearInst = new THREE.InstancedMesh(tearGeo, sauceLiquidMat, DRIP_COUNT);
+    scene.add(tearInst);
+    interface TearDrop {
+      anchor: THREE.Vector3;
+      pos: THREE.Vector3;
+      vy: number;
+      phase: 'idle' | 'growing' | 'falling';
+      grow: number;
+      size: number;
+      cooldown: number;
+    }
+    const teardrops: TearDrop[] = Array.from({ length: DRIP_COUNT }, (_, i) => ({
+      anchor: undersideAnchors[i % undersideAnchors.length].clone(),
+      pos: undersideAnchors[i % undersideAnchors.length].clone(),
+      vy: 0,
+      phase: 'idle',
+      grow: 0,
+      size: 0.7 + (i % 5) * 0.14,
+      cooldown: 0.25 + (i / DRIP_COUNT) * 1.4,
+    }));
+    let overflowRippleTimer = 0;
 
     // --- 7. SOLID MODIFIER INCLUSIONS IN THE POUR ---
     const activeMods = SAUCE_MODIFIERS.filter((m) => (sauce.modifiers[m.id] ?? 0) > 0.05);
@@ -478,7 +517,13 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
         drainProgress = 0;
         pourRemaining = 1.0;
         runoffDrops = 0;
-        dripFluidSim.reset();
+        puddleRadius = 0.01;
+        puddleSim.reset();
+        for (const td of teardrops) {
+          td.phase = 'idle';
+          td.grow = 0;
+          td.cooldown = 0.2 + Math.random() * 1.0;
+        }
         resetBits();
       }
 
@@ -510,21 +555,133 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
       pastaUniforms.uFlow.value = flowProgress;
       pastaUniforms.uDrain.value = drainProgress;
 
-      // Step real 3D FLIP fluid pouring from ladle spout onto 3D pasta and ceramic plate
+      // Update continuous pouring ribbon, viscous hanging teardrops, and GPU heightfield puddle
       spoutPos.set(ladleGroup.position.x - 0.34, ladleGroup.position.y - 0.18, 0);
+      const runoffRate = (1.12 - trapEfficiency * 0.62) * (1.15 - viscNorm * 0.45);
       if (dt > 0) {
-        const { plateCount } = dripFluidSim.step(dt, spoutPos, isPouring, burstBoost, {
-          viscosityNorm: viscNorm,
-          trapEfficiency,
-        });
-        runoffDrops = Math.round(plateCount / 8);
+        const targetPuddleR = Math.min(
+          puddleMaxR * 0.96,
+          0.24 + Math.sqrt(Math.max(0, runoffDrops / 36 + Math.max(0, flowProgress - 0.2) * runoffRate)) * 0.95
+        );
+        const hasRunoff = flowProgress > 0.22 || runoffDrops > 0;
+        puddleRadius += ((hasRunoff ? targetPuddleR : 0.01) - puddleRadius) * Math.min(1, dt * 1.8);
       }
-      const activeN = dripFluidSim.writeWorldParticles(
-        fluidRenderer.getPositionArray(),
-        fluidRenderer.getScaleArray(),
-        viscNorm
-      );
-      fluidRenderer.commitParticles(activeN);
+
+      // Update smooth continuous pouring ribbon from ladle spout to pasta top
+      streamFade += ((isPouring ? 1 : 0) - streamFade) * Math.min(1, rawDt * 6.0);
+      if (streamFade > 0.02) {
+        streamMesh.visible = true;
+        const topY = spoutPos.y;
+        const botY = pastaTopWorldY - 0.05;
+        const spanY = Math.max(0.2, topY - botY);
+        const tFlow = clock.elapsedTime * (5.2 - viscNorm * 2.4);
+        const sPos = streamGeo.attributes.position as THREE.BufferAttribute;
+        const baseR = (0.048 + viscNorm * 0.034) * streamFade * (burstBoost > 1.1 ? 1.25 : 1.0);
+        for (let ri = 0; ri <= STREAM_RINGS; ri++) {
+          const v = ri / STREAM_RINGS;
+          const y = topY - v * spanY;
+          const cx = spoutPos.x * Math.pow(1 - v, 1.45);
+          const cz = Math.sin(v * 5.0 - tFlow) * 0.012 * (1 - viscNorm * 0.5);
+          const taper = 1.24 - v * 0.34 + Math.sin(v * 10.0 - tFlow) * 0.08;
+          const rad = Math.max(0.014, baseR * taper);
+          for (let si = 0; si <= STREAM_SEGS; si++) {
+            const idx = ri * (STREAM_SEGS + 1) + si;
+            if (idx >= sPos.count) break;
+            const ang = (si / STREAM_SEGS) * Math.PI * 2;
+            sPos.setXYZ(idx, cx + Math.cos(ang) * rad, y, cz + Math.sin(ang) * rad);
+          }
+        }
+        sPos.needsUpdate = true;
+        streamGeo.computeVertexNormals();
+      } else {
+        streamMesh.visible = false;
+      }
+
+      // Update viscous hanging & falling teardrops from pasta underside -> splash into puddleSim
+      const canDrip = flowProgress > 0.25 && (isPouring || drainProgress < (1 - trapEfficiency) * 0.85);
+      for (let i = 0; i < DRIP_COUNT; i++) {
+        const td = teardrops[i];
+        if (td.phase === 'idle') {
+          if (dt > 0 && canDrip) {
+            td.cooldown -= dt * runoffRate * (isPouring ? 1.35 * burstBoost : 0.65);
+            if (td.cooldown <= 0) {
+              td.phase = 'growing';
+              td.grow = 0;
+              td.anchor.copy(undersideAnchors[Math.floor(Math.random() * undersideAnchors.length)]);
+              td.pos.copy(td.anchor);
+              td.vy = 0;
+            }
+          }
+          dummy.position.set(0, -20, 0);
+          dummy.scale.set(0.001, 0.001, 0.001);
+        } else if (td.phase === 'growing') {
+          td.grow += dt * (1.35 - viscNorm * 0.72) * (isPouring ? 1.25 : 0.75);
+          const stretchY = (0.4 + td.grow * (1.1 + viscNorm * 1.15)) * td.size;
+          const radXZ = (0.35 + Math.min(1, td.grow) * 0.65) * td.size;
+          dummy.position.set(td.anchor.x, td.anchor.y - stretchY * 0.06, td.anchor.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(radXZ, stretchY, radXZ);
+          if (td.grow >= 1.0) {
+            td.phase = 'falling';
+            td.pos.set(td.anchor.x, td.anchor.y - stretchY * 0.08, td.anchor.z);
+            td.vy = -0.35;
+          }
+        } else {
+          td.vy -= (5.6 - viscNorm * 1.4) * dt;
+          td.pos.y += td.vy * dt;
+          if (td.pos.y <= plateY + 0.025) {
+            runoffDrops++;
+            if (puddleRadius > 0.08) {
+              const normX = (td.pos.x / Math.max(0.15, puddleRadius)) * puddleMaxR;
+              const normZ = (td.pos.z / Math.max(0.15, puddleRadius)) * puddleMaxR;
+              if (Math.hypot(normX, normZ) < puddleMaxR * 0.92) {
+                puddleSim.addDrop(normX, normZ, 0.18 + viscNorm * 0.08, -0.055 * (1 - viscNorm * 0.25));
+              }
+            }
+            td.phase = 'idle';
+            td.cooldown = (0.35 + Math.random() * 0.95) * (0.6 + viscNorm * 0.8);
+            dummy.position.set(0, -20, 0);
+            dummy.scale.set(0.001, 0.001, 0.001);
+          } else {
+            const fallStretch = (1.1 + Math.min(1.6, Math.abs(td.vy) * 0.28 + viscNorm * 0.45)) * td.size;
+            dummy.position.copy(td.pos);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(0.85 * td.size, fallStretch, 0.85 * td.size);
+          }
+        }
+        dummy.updateMatrix();
+        tearInst.setMatrixAt(i, dummy.matrix);
+      }
+      tearInst.instanceMatrix.needsUpdate = true;
+
+      // Periodic gentle overflow ripple while pouring heavily
+      if (dt > 0 && isPouring && puddleRadius > 0.22) {
+        overflowRippleTimer += dt;
+        if (overflowRippleTimer > 0.26) {
+          overflowRippleTimer = 0;
+          const a = Math.random() * Math.PI * 2;
+          const r = (0.15 + Math.random() * 0.35) * puddleMaxR;
+          puddleSim.addDrop(Math.cos(a) * r, Math.sin(a) * r, 0.22, -0.032 * burstBoost);
+        }
+      }
+
+      // Step GPU heightfield puddle simulation (threejs-water + viscosity)
+      if (dt > 0 && puddleRadius > 0.04) {
+        puddleSim.step(
+          {
+            viscosityNorm: viscNorm,
+            shearThinning: sauce.shearThinning,
+            emulsionCohesion: sauce.emulsionCohesion,
+            starchPct: sauce.starchPct,
+            shearRate: isPouring ? 0.35 : 0.05,
+          },
+          2
+        );
+      }
+      puddleMesh.visible = puddleRadius > 0.05;
+      puddleUniforms.tSauce.value = puddleSim.texture;
+      puddleUniforms.uTime.value = clock.elapsedTime;
+      puddleUniforms.uPuddleRadius.value = puddleRadius;
 
       // Update solid modifier bits riding the pour
       if (bitCount > 0) {
@@ -574,7 +731,7 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
       camera.position.set(camX, camY, camZ);
       camera.lookAt(0, -0.1, 0);
 
-      fluidRenderer.render(scene, camera);
+      renderer.render(scene, camera);
 
       hudFrame++;
       if (hudFrame % 10 === 0) {
@@ -597,14 +754,17 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(pr);
       renderer.setSize(w, h);
-      fluidRenderer.resize(w, h);
     };
     window.addEventListener('resize', onResize);
 
     return () => {
       cancelAnimationFrame(animId);
       window.removeEventListener('resize', onResize);
-      fluidRenderer.dispose();
+      puddleSim.dispose();
+      puddleGeo.dispose();
+      puddleMat.dispose();
+      streamGeo.dispose();
+      tearGeo.dispose();
       envTex.dispose();
       pmrem.dispose();
       plateGeo.dispose();
