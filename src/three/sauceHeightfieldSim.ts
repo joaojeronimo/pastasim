@@ -36,6 +36,8 @@ uniform float uWaveSpeed;
 uniform float uDamping;
 uniform float uViscDiffuse;
 uniform float uSurfaceTension;
+uniform float uGravityRestore;
+uniform float uLevelRelax;
 uniform vec2 uTiltForce;
 uniform float uCircular;
 
@@ -77,10 +79,13 @@ void main() {
   // Wave acceleration: c² * ∇²h (scaled by viscosity-dependent uWaveSpeed)
   info.g += uWaveSpeed * 0.5 * laplacianH;
 
-  // Pan tilt & acceleration slosh forcing (pushes liquid up the sloped wall smoothly)
+  // Hydrostatic gravity leveling force: pulls tilted/piled sauce back to flat equilibrium
+  // so high-viscosity sauces never freeze stuck to one side of the pan
+  info.g -= info.r * uGravityRestore;
+
+  // Pan tilt & acceleration slosh forcing (zero-mean across the circular domain)
   float tiltPush = dot(p, uTiltForce);
-  // Zero-mean forcing across the circular domain preserves liquid volume
-  info.g += tiltPush * (1.0 - smoothstep(0.86, 0.99, rad));
+  info.g += tiltPush * (1.0 - smoothstep(0.82, 0.98, rad));
 
   // Kinematic viscosity diffusion: ν∇²v blends velocity with neighbors so thick sauces
   // form broad syrupy folds instead of sharp watery chop
@@ -88,17 +93,17 @@ void main() {
   info.g = mix(info.g, avgV, uViscDiffuse);
 
   // Viscous exponential damping + gentle rim absorption to keep circular reflections stable
-  float rimDamp = mix(1.0, 0.94, smoothstep(0.85, 0.99, rad) * uCircular);
+  float rimDamp = mix(1.0, 0.90, smoothstep(0.82, 0.99, rad) * uCircular);
   info.g *= uDamping * rimDamp;
 
   // Euler height integration + subtle surface-tension height smoothing for cohesive emulsions
   info.r += info.g;
   info.r = mix(info.r, avgH, uSurfaceTension);
 
-  // Gentle restoring pull toward rest volume to prevent DC drift during violent tosses
-  info.r *= 0.9992;
-  info.r = clamp(info.r, -0.55, 0.65);
-  info.g = clamp(info.g, -0.25, 0.25);
+  // Hydrostatic relaxation toward rest level so sauce always levels out across the whole pan
+  info.r *= uLevelRelax;
+  info.r = clamp(info.r, -0.15, 0.22);
+  info.g = clamp(info.g, -0.14, 0.14);
 
   gl_FragColor = info;
 }
@@ -283,6 +288,8 @@ export class SauceHeightfieldSim {
         uDamping: { value: 0.985 },
         uViscDiffuse: { value: 0.06 },
         uSurfaceTension: { value: 0.015 },
+        uGravityRestore: { value: 0.012 },
+        uLevelRelax: { value: 0.992 },
         uTiltForce: { value: new THREE.Vector2(0, 0) },
         uCircular: { value: opts.circular === false ? 0.0 : 1.0 },
       },
@@ -403,15 +410,19 @@ export class SauceHeightfieldSim {
     // Map viscosity & modifiers to wave-equation physics:
     //   Thin oil/broth -> fast crisp ripples (speed 0.44, damp 0.991, low diffusion)
     //   Thick ragù/carbonara -> heavy syrupy waves (speed 0.16, damp 0.935, high viscous diffusion)
-    const waveSpeed = 0.44 - effVisc * 0.27;
-    const damping = 0.991 - effVisc * 0.056;
-    const viscDiffuse = 0.012 + effVisc * 0.22 + starchNorm * 0.04;
-    const surfaceTension = 0.004 + cohesion * 0.016 + effVisc * 0.012;
+    const waveSpeed = 0.44 - effVisc * 0.24;
+    const damping = 0.988 - effVisc * 0.048;
+    const viscDiffuse = 0.015 + effVisc * 0.18 + starchNorm * 0.035;
+    const surfaceTension = 0.006 + cohesion * 0.016 + effVisc * 0.012;
+    const gravityRestore = 0.014 - effVisc * 0.005;
+    const levelRelax = 0.993 - effVisc * 0.005;
 
     this.stepMat.uniforms.uWaveSpeed.value = waveSpeed;
     this.stepMat.uniforms.uDamping.value = damping;
     this.stepMat.uniforms.uViscDiffuse.value = viscDiffuse;
     this.stepMat.uniforms.uSurfaceTension.value = surfaceTension;
+    this.stepMat.uniforms.uGravityRestore.value = gravityRestore;
+    this.stepMat.uniforms.uLevelRelax.value = levelRelax;
     this.stepMat.uniforms.uTiltForce.value.set(
       (params.tiltForceX ?? 0) / Math.max(1, substeps),
       (params.tiltForceZ ?? 0) / Math.max(1, substeps)

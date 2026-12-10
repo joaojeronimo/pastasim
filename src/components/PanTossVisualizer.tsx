@@ -140,11 +140,11 @@ function createSauceCoatedPastaMaterial(
 
   const mat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    roughness: bronzeDie ? 0.84 : 0.48,
+    roughness: bronzeDie ? 0.82 : 0.44,
     metalness: 0.01,
-    clearcoat: 0.24,
-    clearcoatRoughness: 0.28,
-    reflectivity: 0.42,
+    clearcoat: 0.68,
+    clearcoatRoughness: 0.18,
+    reflectivity: 0.52,
     side: THREE.DoubleSide,
   });
 
@@ -189,8 +189,8 @@ function createSauceCoatedPastaMaterial(
           float n = sin(vLocalPos.x * 14.0 + uSeed) * cos(vLocalPos.y * 15.0 + uSeed * 0.7) * 0.5 + 0.5;
           float n2 = sin(vLocalPos.z * 18.0 - uSeed * 1.3) * 0.5 + 0.5;
           float patchNoise = mix(n, n2, 0.45);
-          float wetness = uCoat * 0.78 + vCrevice * 0.52 + (patchNoise - 0.5) * 0.20;
-          return smoothstep(0.36, 0.88, wetness);
+          float wetness = uCoat * 1.18 + vCrevice * 0.55 + (patchNoise - 0.5) * 0.22;
+          return smoothstep(0.16, 0.70, wetness);
         }`
       )
       .replace(
@@ -199,9 +199,9 @@ function createSauceCoatedPastaMaterial(
         float sMask = sauceMaskFn();
         float grain = sin(vLocalPos.x * 78.0) * cos(vLocalPos.y * 74.0) * sin(vLocalPos.z * 70.0) * 0.036;
         vec3 pastaCol = uSemolina * (1.0 + grain);
-        float deepPool = smoothstep(0.40, 0.90, vCrevice) * sMask * (0.45 + uVisc * 0.32);
+        float deepPool = smoothstep(0.32, 0.86, vCrevice) * sMask * (0.48 + uVisc * 0.34);
         vec3 sauceShade = mix(uSauceColor, uSauceDeep, deepPool);
-        diffuseColor.rgb = mix(pastaCol, sauceShade, sMask * (0.56 + uVisc * 0.14));`
+        diffuseColor.rgb = mix(pastaCol, sauceShade, sMask * (0.85 + uVisc * 0.14));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -646,9 +646,8 @@ export const PanTossVisualizer: React.FC<Props> = ({
     poolMesh.receiveShadow = true;
     panGroup.add(poolMesh);
 
-    // Seed gentle organic starting ripples so the sauce immediately looks alive
-    sauceSim.addDrop(-0.45, 0.2, 0.55, 0.035);
-    sauceSim.addDrop(0.5, -0.25, 0.5, -0.028);
+    // Seed gentle centered ripple so the sauce starts level and alive across the whole pan
+    sauceSim.addDrop(0, 0, 0.65, 0.018);
     sauceSim.step(
       {
         viscosityNorm: viscNorm,
@@ -696,6 +695,27 @@ export const PanTossVisualizer: React.FC<Props> = ({
     let nextDropletIdx = 0;
     let simmerTimer = 0;
 
+    // 3D glossy clinging sauce glaze globules pinned directly into pasta ridges & crevices
+    const CLING_PER_PIECE = Math.min(12, Math.max(4, surfaceSamples.length));
+    const totalClingBeads = pieceCount * CLING_PER_PIECE;
+    const clingGeo = new THREE.SphereGeometry(0.052, 10, 8);
+    clingGeo.scale(1.25, 0.62, 1.15); // flattened glossy sauce cushion hugging the pasta
+    const clingInst = new THREE.InstancedMesh(clingGeo, dropletMat, Math.max(1, totalClingBeads));
+    scene.add(clingInst);
+    const clingAnchors: ClingBeadAnchor[] = [];
+    for (let ci = 0; ci < CLING_PER_PIECE; ci++) {
+      const s = surfaceSamples[(ci * 3) % Math.max(1, surfaceSamples.length)];
+      const lp = s ? s.pos.clone() : new THREE.Vector3(0, 0.05, 0);
+      const nDir = lp.lengthSq() > 1e-4 ? lp.clone().normalize() : new THREE.Vector3(0, 1, 0);
+      const lq = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), nDir);
+      clingAnchors.push({
+        localPos: lp,
+        localQuat: lq,
+        crevice: s ? s.crevice : 0.5,
+        baseScale: 0.65 + (ci % 4) * 0.16,
+      });
+    }
+
     let totalSlipDrops = 0;
     const prevLocalCenters: THREE.Vector3[] = [];
     const currLocalCenters: THREE.Vector3[] = [];
@@ -721,7 +741,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
           viscNorm,
           i * 3.17 + 1.2
         );
-        const initCoat = Math.min(maxCling, 0.24 * maxCling + Math.random() * 0.08);
+        const initCoat = Math.min(maxCling, 0.42 * maxCling + Math.random() * 0.1);
         uniforms.uCoat.value = initCoat;
         const mesh = new THREE.Mesh(basePastaGeo, mat);
         mesh.castShadow = true;
@@ -920,9 +940,10 @@ export const PanTossVisualizer: React.FC<Props> = ({
         // Controlled sauté wave launch: curves UP and BACK toward center of pan, gentle half-flip!
         if (prevU < 0.44 && u >= 0.44) {
           const launchPower = 2.55 + ctrl.intensity * 1.65;
-          const waveAmp = (0.095 + ctrl.intensity * 0.085) * (1.0 - viscNorm * 0.25);
-          sauceSim.addDrop(-1.05, 0, 1.15, waveAmp);
-          sauceSim.addDrop(0.75, 0, 1.05, -waveAmp * 0.72);
+          // Balanced toss ripple + immediate mantecatura coating surge on all pasta pieces
+          const waveAmp = (0.048 + ctrl.intensity * 0.038) * (1.0 - viscNorm * 0.22);
+          sauceSim.addDrop(-0.65, 0, 0.95, waveAmp);
+          sauceSim.addDrop(0.65, 0, 0.95, -waveAmp);
 
           for (const b of bodies) {
             const relX = b.pos.x - panPos.x;
@@ -940,6 +961,8 @@ export const PanTossVisualizer: React.FC<Props> = ({
               -(1.25 + frontBias * 1.15 + Math.random() * 0.45)
             );
             b.inPan = false;
+            // Mantecatura emulsification surge when tossed through the sauce
+            b.coating = Math.min(maxCling, b.coating + (0.09 + trapEfficiency * 0.14) * (0.65 + viscNorm * 0.35));
           }
           for (const s of solidBits) {
             if (s.attachedTo !== -1) continue;
@@ -1190,8 +1213,8 @@ export const PanTossVisualizer: React.FC<Props> = ({
         prevInPan[bi] = b.inPan;
 
         // Dynamic sauce coating when submerged in pool or tossed with emulsified sauce
-        if (tmpLocal.y < basePoolLevel + b.radius * 0.65) {
-          const coatGain = (0.14 + trapEfficiency * 0.34) * (0.55 + viscNorm * 0.45) * dt;
+        if (tmpLocal.y < basePoolLevel + b.radius * 0.85) {
+          const coatGain = (0.36 + trapEfficiency * 0.55) * (0.60 + viscNorm * 0.40) * dt;
           b.coating = Math.min(maxCling, b.coating + coatGain);
         } else if (!b.inPan && b.vel.y > 0.35 && Math.random() < slipRate * dt * 1.8) {
           // Shed sleek glossy droplet from airborne pasta when viscosity/cling is low
@@ -1229,10 +1252,10 @@ export const PanTossVisualizer: React.FC<Props> = ({
         }
       }
 
-      // Step viscous 2D wave equation with shear-thinning & pan-tilt slosh forcing
+      // Step viscous 2D wave equation with shear-thinning & balanced pan-tilt slosh forcing
       const shearRate = Math.min(1, (panAccel.length() * 0.08 + maxSpeedSum / Math.max(1, bodies.length) * 0.18));
-      const tiltForceX = Math.max(-0.045, Math.min(0.045, (-panAccel.x * 0.0028 - Math.sin(panPitch) * 0.032)));
-      const tiltForceZ = Math.max(-0.03, Math.min(0.03, -panAccel.z * 0.0022));
+      const tiltForceX = Math.max(-0.018, Math.min(0.018, (-panAccel.x * 0.0014 - Math.sin(panPitch) * 0.016)));
+      const tiltForceZ = Math.max(-0.014, Math.min(0.014, -panAccel.z * 0.0012));
       if (dt > 0) {
         sauceSim.step(
           {
@@ -1280,6 +1303,29 @@ export const PanTossVisualizer: React.FC<Props> = ({
         dropletInst.setMatrixAt(di, dummy.matrix);
       }
       dropletInst.instanceMatrix.needsUpdate = true;
+
+      // Update 3D clinging sauce glaze beads riding on every pasta piece
+      let clingIdx = 0;
+      for (let bi = 0; bi < bodies.length; bi++) {
+        const b = bodies[bi];
+        const coatScale = Math.max(0, (b.coating - 0.10) * 1.35) * (0.68 + viscNorm * 0.55);
+        for (let ci = 0; ci < CLING_PER_PIECE; ci++) {
+          const ca = clingAnchors[ci];
+          const sc = coatScale * ca.baseScale * (0.65 + ca.crevice * 0.65);
+          if (sc > 0.06) {
+            tmpWorld.copy(ca.localPos).applyQuaternion(b.quat).add(b.pos);
+            dummy.position.copy(tmpWorld);
+            dummy.quaternion.copy(b.quat).multiply(ca.localQuat);
+            dummy.scale.set(sc, sc, sc);
+          } else {
+            dummy.position.set(0, -20, 0);
+            dummy.scale.set(0.001, 0.001, 0.001);
+          }
+          dummy.updateMatrix();
+          clingInst.setMatrixAt(clingIdx++, dummy.matrix);
+        }
+      }
+      clingInst.instanceMatrix.needsUpdate = true;
 
       // --- 6. SOLID MODIFIER BITS (CONTAINED INSIDE PAN) ---
       if (solidCount > 0) {
@@ -1412,6 +1458,7 @@ export const PanTossVisualizer: React.FC<Props> = ({
       poolMat.dispose();
       dropletGeo.dispose();
       dropletMat.dispose();
+      clingGeo.dispose();
       envTex.dispose();
       pmrem.dispose();
       brushedTex.dispose();
