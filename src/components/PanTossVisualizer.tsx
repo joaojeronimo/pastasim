@@ -853,6 +853,9 @@ export const PanTossVisualizer: React.FC<Props> = ({
     const tmpDeltaQ = new THREE.Quaternion();
     const tmpAxis = new THREE.Vector3();
     const clock = new THREE.Clock();
+    let simTime = 0;
+    let sauceStepAccum = 0;
+    const SAUCE_STEP_DT = 1 / 28; // fixed wave-sim tick rate coupled to pasta dt (handles slow-mo & 120Hz)
     let hudFrame = 0;
     let animId = 0;
 
@@ -1236,27 +1239,36 @@ export const PanTossVisualizer: React.FC<Props> = ({
           prevLocalCenters,
           currLocalCenters,
           bodyRadii,
-          0.85 + viscNorm * 0.35
+          0.62 + viscNorm * 0.24
         );
       }
 
       // Gentle simmering convection ripples when hot
       if (sauce.temperatureC >= 64 && dt > 0) {
         simmerTimer += dt;
-        const simmerInterval = 0.24 - heatNorm * 0.12 + viscNorm * 0.14;
+        const simmerInterval = 0.55 - heatNorm * 0.20 + viscNorm * 0.35;
         if (simmerTimer >= simmerInterval) {
           simmerTimer = 0;
           const a = Math.random() * Math.PI * 2;
           const r = Math.sqrt(Math.random()) * R_FLAT * 0.85;
-          sauceSim.addDrop(Math.cos(a) * r, Math.sin(a) * r, 0.22 + viscNorm * 0.1, (0.012 + heatNorm * 0.014) * (1 - viscNorm * 0.4));
+          sauceSim.addDrop(Math.cos(a) * r, Math.sin(a) * r, 0.26 + viscNorm * 0.12, (0.008 + heatNorm * 0.009) * (1 - viscNorm * 0.45));
         }
       }
 
-      // Step viscous 2D wave equation with shear-thinning & balanced pan-tilt slosh forcing
+      // Step viscous 2D wave equation coupled to pasta dt (fixed-rate accumulator so slow-mo & 120Hz stay in sync)
+      simTime += dt;
+      sauceStepAccum += dt;
+      let sauceSteps = 0;
+      while (sauceStepAccum >= SAUCE_STEP_DT && sauceSteps < 2) {
+        sauceStepAccum -= SAUCE_STEP_DT;
+        sauceSteps++;
+      }
+      if (sauceStepAccum > SAUCE_STEP_DT * 2) sauceStepAccum = 0;
+
       const shearRate = Math.min(1, (panAccel.length() * 0.08 + maxSpeedSum / Math.max(1, bodies.length) * 0.18));
-      const tiltForceX = Math.max(-0.018, Math.min(0.018, (-panAccel.x * 0.0014 - Math.sin(panPitch) * 0.016)));
-      const tiltForceZ = Math.max(-0.014, Math.min(0.014, -panAccel.z * 0.0012));
-      if (dt > 0) {
+      const tiltForceX = Math.max(-0.015, Math.min(0.015, (-panAccel.x * 0.0012 - Math.sin(panPitch) * 0.014)));
+      const tiltForceZ = Math.max(-0.012, Math.min(0.012, -panAccel.z * 0.0010));
+      if (sauceSteps > 0) {
         sauceSim.step(
           {
             viscosityNorm: viscNorm,
@@ -1267,12 +1279,11 @@ export const PanTossVisualizer: React.FC<Props> = ({
             tiltForceX,
             tiltForceZ,
           },
-          2
+          sauceSteps
         );
       }
-      const tNow = clock.elapsedTime;
       poolUniforms.tSauce.value = sauceSim.texture;
-      poolUniforms.uTime.value = tNow;
+      poolUniforms.uTime.value = simTime;
 
       // Update sleek airborne glaze droplets & trigger plate/pool splash ripples on landing
       for (let di = 0; di < DROPLET_COUNT; di++) {

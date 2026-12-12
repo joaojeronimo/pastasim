@@ -407,15 +407,16 @@ export class SauceHeightfieldSim {
     const starchNorm = Math.max(0, Math.min(1, params.starchPct / 100));
     const cohesion = Math.max(0, Math.min(1, params.emulsionCohesion));
 
-    // Map viscosity & modifiers to wave-equation physics:
-    //   Thin oil/broth -> fast crisp ripples (speed 0.44, damp 0.991, low diffusion)
-    //   Thick ragù/carbonara -> heavy syrupy waves (speed 0.16, damp 0.935, high viscous diffusion)
-    const waveSpeed = 0.44 - effVisc * 0.24;
-    const damping = 0.988 - effVisc * 0.048;
-    const viscDiffuse = 0.015 + effVisc * 0.18 + starchNorm * 0.035;
-    const surfaceTension = 0.006 + cohesion * 0.016 + effVisc * 0.012;
-    const gravityRestore = 0.014 - effVisc * 0.005;
-    const levelRelax = 0.993 - effVisc * 0.005;
+    // Map viscosity & modifiers to wave-equation physics (tuned for real culinary sauces,
+    // matched to pasta motion speed rather than fast shallow water):
+    //   Thin oil/broth -> gentle fluid ripples (speed 0.22, damp 0.986, low diffusion)
+    //   Thick ragù/carbonara -> slow syrupy swells (speed 0.08, damp 0.942, high viscous diffusion)
+    const waveSpeed = 0.22 - effVisc * 0.14;
+    const damping = 0.986 - effVisc * 0.044;
+    const viscDiffuse = 0.025 + effVisc * 0.22 + starchNorm * 0.04;
+    const surfaceTension = 0.008 + cohesion * 0.018 + effVisc * 0.014;
+    const gravityRestore = 0.009 - effVisc * 0.003;
+    const levelRelax = 0.992 - effVisc * 0.005;
 
     this.stepMat.uniforms.uWaveSpeed.value = waveSpeed;
     this.stepMat.uniforms.uDamping.value = damping;
@@ -602,9 +603,9 @@ export function createSauceSurfaceMaterial(opts: SauceSurfaceShaderOptions) {
       float waveH = info.r * uHeightScale;
       vWaveH = waveH;
 
-      // Subtle simmering thermal micro-swell when hot
-      float simmer = sin(unitXZ.x * 11.0 + uTime * 3.1) * cos(unitXZ.y * 10.5 - uTime * 2.5)
-        * (0.004 + uHeat * 0.008) * (1.0 - uVisc * 0.55) * (1.0 - smoothstep(0.75, 1.0, rUnit));
+      // Subtle slow simmering thermal micro-swell when hot
+      float simmer = sin(unitXZ.x * 9.0 + uTime * 1.15) * cos(unitXZ.y * 8.5 - uTime * 0.95)
+        * (0.002 + uHeat * 0.004) * (1.0 - uVisc * 0.6) * (1.0 - smoothstep(0.75, 1.0, rUnit));
 
       float rPhys = rUnit * (uIsPuddle > 0.5 ? uPuddleRadius : uDomainRadius);
       vec2 dirXZ = rUnit > 1e-4 ? unitXZ / rUnit : vec2(1.0, 0.0);
@@ -686,10 +687,10 @@ export function createSauceSurfaceMaterial(opts: SauceSurfaceShaderOptions) {
       vec4 info = texture2D(tSauce, vUv);
       float nScale = clamp(uHeightScale * 1.15, 0.6, 2.2);
       vec2 nXZ = info.ba * nScale;
-      // Subtle simmering micro-ripples in normal space
-      float micX = cos(vLocalPos.x * 16.0 + uTime * 2.8) * sin(vLocalPos.z * 14.0 - uTime * 2.2);
-      float micZ = sin(vLocalPos.x * 13.0 - uTime * 2.4) * cos(vLocalPos.z * 17.0 + uTime * 2.6);
-      float micAmp = (0.012 + uHeat * 0.022) * (1.0 - uVisc * 0.55);
+      // Subtle slow simmering micro-ripples in normal space
+      float micX = cos(vLocalPos.x * 13.0 + uTime * 1.1) * sin(vLocalPos.z * 11.5 - uTime * 0.85);
+      float micZ = sin(vLocalPos.x * 11.0 - uTime * 0.95) * cos(vLocalPos.z * 14.0 + uTime * 1.05);
+      float micAmp = (0.006 + uHeat * 0.012) * (1.0 - uVisc * 0.6);
       nXZ += vec2(micX, micZ) * micAmp;
 
       // Gentle rounded meniscus tilt near puddle/pan rim

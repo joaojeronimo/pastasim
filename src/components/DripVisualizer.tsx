@@ -499,6 +499,9 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
     const dummy = new THREE.Object3D();
     const spoutPos = new THREE.Vector3();
     const clock = new THREE.Clock();
+    let simTime = 0;
+    let puddleStepAccum = 0;
+    const PUDDLE_STEP_DT = 1 / 28;
     let flowProgress = 0;
     let drainProgress = 0;
     let pourRemaining = 1.0;
@@ -665,8 +668,16 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
         }
       }
 
-      // Step GPU heightfield puddle simulation (threejs-water + viscosity)
-      if (dt > 0 && puddleRadius > 0.04) {
+      // Step GPU heightfield puddle simulation coupled to dt (fixed-rate accumulator)
+      simTime += dt;
+      puddleStepAccum += dt;
+      let puddleSteps = 0;
+      while (puddleStepAccum >= PUDDLE_STEP_DT && puddleSteps < 2) {
+        puddleStepAccum -= PUDDLE_STEP_DT;
+        puddleSteps++;
+      }
+      if (puddleStepAccum > PUDDLE_STEP_DT * 2) puddleStepAccum = 0;
+      if (puddleSteps > 0 && puddleRadius > 0.04) {
         puddleSim.step(
           {
             viscosityNorm: viscNorm,
@@ -675,12 +686,12 @@ export const DripVisualizer: React.FC<Props> = ({ pasta, sauce, sim }) => {
             starchPct: sauce.starchPct,
             shearRate: isPouring ? 0.35 : 0.05,
           },
-          2
+          puddleSteps
         );
       }
       puddleMesh.visible = puddleRadius > 0.05;
       puddleUniforms.tSauce.value = puddleSim.texture;
-      puddleUniforms.uTime.value = clock.elapsedTime;
+      puddleUniforms.uTime.value = simTime;
       puddleUniforms.uPuddleRadius.value = puddleRadius;
 
       // Update solid modifier bits riding the pour
